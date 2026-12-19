@@ -1,0 +1,8 @@
+data/
+node_modules/
+tauri/target/
+tauri/dist/
+tauri/app/gen/
+.claude/
+My TV.lnk
+tests/mock/fake-cloudflared.args.txt

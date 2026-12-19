@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust server (build, lint, tests)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tauri
+
+      - name: Format
+        working-directory: tauri
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        working-directory: tauri
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build the headless server
+        working-directory: tauri
+        run: cargo build --release -p my-tv-server
+
+      # 118 checks (api 43, cast 21, share 45, forever 9).
+      # Uses mock providers on 127.0.0.1 and a stand-in for cloudflared; nothing leaves the machine.
+      - name: Tests against the Rust server
+        run: node tests/run.js --cmd "tauri\target\release\my-tv-server.exe"
+
+  licenses:
+    name: Dependency licenses and advisories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: tauri/Cargo.toml
+          command: check licenses advisories bans

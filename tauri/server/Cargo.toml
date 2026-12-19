@@ -1,0 +1,15 @@
+[package]
+name = "my-tv-server"
+description = "My TV headless server (no window). Used by the black-box test suite."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "my-tv-server"
+path = "src/main.rs"
+
+[dependencies]
+my-tv-core = { path = "../core" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }

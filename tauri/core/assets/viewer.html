@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow">
+<title>{{TITLE}}</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #07080c; color: #e9ebf2; font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .wrap { display: flex; flex-direction: column; height: 100%; }
+  header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: #10131b; border-bottom: 1px solid #232838; }
+  header b { font-size: 16px; } header .sp { flex: 1; } header .n { color: #9aa1b5; font-size: 13px; }
+  .live { background: #ff7a3d; color: #1a0d05; font-weight: 700; font-size: 11px; padding: 2px 7px; border-radius: 5px; letter-spacing: .05em; }
+  main { position: relative; flex: 1; min-height: 0; background: #000; }
+  video { width: 100%; height: 100%; background: #000; display: block; }
+  .msg { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px; background: #07080ce6; }
+  .snd { position: absolute; left: 50%; bottom: 64px; transform: translateX(-50%); margin: 0; box-shadow: 0 6px 24px #000a; }
+  .snd[hidden] { display: none; }
+  .msg[hidden] { display: none; } .msg p { max-width: 420px; margin: 6px auto; color: #c3c8d8; }
+  .msg h2 { margin: 0 0 4px; font-size: 20px; }
+  button { font: inherit; color: #1a0d05; background: #ff7a3d; border: 0; border-radius: 9px; padding: 10px 18px; font-weight: 650; cursor: pointer; margin-top: 10px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><span class="live">LIVE</span><b id="t">{{TITLE}}</b><span class="sp"></span><span class="n" id="n"></span></header>
+  <main>
+    <video id="v" controls playsinline autoplay muted></video>
+    <button class="snd" id="snd" hidden>Turn sound on</button>
+    <div class="msg" id="m"><div><h2 id="mh">Connecting…</h2><p id="mp"></p><button id="mb" hidden></button></div></div>
+  </main>
+</div>
+<script src="/v/{{KEY}}/lib/mpegts.js"></script>
+<script src="/v/{{KEY}}/lib/hls.js"></script>
+<script>
+(() => {
+  const KEY = '{{KEY}}', base = '/v/' + KEY + '/';
+  const v = document.getElementById('v'), box = document.getElementById('m');
+  const mh = document.getElementById('mh'), mp = document.getElementById('mp'), mb = document.getElementById('mb'), n = document.getElementById('n');
+  const vid = 'g' + Math.random().toString(36).slice(2, 12);
+  let player = null, tries = 0, ended = false, timer;
+
+  const show = (h, p, btn) => { box.hidden = false; mh.textContent = h; mp.textContent = p || ''; mb.hidden = !btn; if (btn) { mb.textContent = btn[0]; mb.onclick = btn[1]; } };
+  const hide = () => { box.hidden = true; };
+  const end = (h, p) => { ended = true; clearInterval(timer); kill(); show(h, p); };
+  function kill() { try { player && player.destroy(); } catch (e) {} player = null; v.removeAttribute('src'); v.load(); }
+
+  async function status() {
+    try {
+      const r = await fetch(base + 'status', { cache: 'no-store' });
+      if (r.status === 404) return end('This share has ended', 'Ask the person who sent you the link for a new one.');
+      const s = await r.json();
+      n.textContent = s.viewers + (s.viewers === 1 ? ' person' : ' people') + ' watching';
+      return s;
+    } catch (e) { return null; }
+  }
+
+  async function start() {
+    if (ended) return;
+    kill();
+    const s = await status();
+    if (ended) return;
+    if (!s) return retry('Can’t reach the stream');
+    if (s.viewers >= s.max && !player) { /* the server enforces the limit; the request below reports it */ }
+    show('Connecting…', '');
+    if (s.mode === 'ts') {
+      if (!window.mpegts || !mpegts.getFeatureList().mseLivePlayback) return end('This browser can’t play the stream', 'Open the link in Chrome, Edge or Firefox on a computer, or Chrome on Android.');
+      player = mpegts.createPlayer({ type: 'mpegts', isLive: true, url: location.origin + base + 'live.ts?v=' + vid }, { enableWorker: true, enableStashBuffer: false, liveBufferLatencyChasing: true, liveBufferLatencyMaxLatency: 10, liveBufferLatencyMinRemain: 2 });
+      player.attachMediaElement(v);
+      player.on(mpegts.Events.ERROR, (t, d, info) => { if (info && info.code === 503) full(); else retry('The connection was lost'); });
+      player.load();
+    } else {
+      if (!window.Hls || !Hls.isSupported()) { v.src = base + 'index.m3u8?v=' + vid; }
+      else {
+        player = new Hls({ liveSyncDurationCount: 3, manifestLoadingMaxRetry: 1, levelLoadingMaxRetry: 2, fragLoadingMaxRetry: 3 });
+        player.on(Hls.Events.ERROR, (e, d) => { if (!d.fatal) return; if (d.response && d.response.code === 503) full(); else retry('The connection was lost'); });
+        player.loadSource(base + 'index.m3u8?v=' + vid);
+        player.attachMedia(v);
+      }
+    }
+    v.play().catch(() => {});
+  }
+
+  function full() { end('This stream is full', 'The person sharing it set a limit on how many people can watch at once. Try again in a little while.'); }
+  function retry(why) {
+    if (ended) return;
+    tries++;
+    if (tries > 6) return show(why, 'Trying again did not help.', ['Try again', () => { tries = 0; start(); }]);
+    show(why, 'Reconnecting…');
+    setTimeout(start, 1500 * tries);
+  }
+
+  const snd = document.getElementById('snd');
+  snd.onclick = () => { v.muted = false; snd.hidden = true; };
+  v.addEventListener('volumechange', () => { if (!v.muted) snd.hidden = true; });
+  v.addEventListener('playing', () => { hide(); tries = 0; status(); if (v.muted && !v.dataset.asked) { v.dataset.asked = 1; snd.hidden = false; setTimeout(() => { snd.hidden = true; }, 10000); } });
+  v.addEventListener('waiting', () => { if (!ended && !v.paused) mh.textContent = 'Buffering…'; });
+  timer = setInterval(status, 8000);
+  start();
+})();
+</script>
+</body>
+</html>

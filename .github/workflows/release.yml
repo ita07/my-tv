@@ -1,0 +1,58 @@
+name: Release
+
+# Push a tag such as v1.0.0 to build the installer and the portable exe and attach them to a GitHub Release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tauri
+
+      - name: Tag must match the app version
+        shell: pwsh
+        run: |
+          $version = (Get-Content tauri/app/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $tag = "${{ github.ref_name }}"
+          if ($tag -ne "v$version") { throw "Tag $tag does not match the app version $version (tauri/app/tauri.conf.json)." }
+
+      - name: Build the headless server and run the tests first
+        shell: pwsh
+        run: |
+          cargo build --release -p my-tv-server --manifest-path tauri/Cargo.toml
+          node tests/run.js --cmd "tauri\target\release\my-tv-server.exe"
+
+      - name: Install the Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build the installer and the portable exe
+        shell: pwsh
+        run: ./tauri/scripts/package.ps1
+
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" (Get-ChildItem tauri/dist/*) `
+            --title "My TV ${{ github.ref_name }}" `
+            --generate-notes `
+            --notes "Windows 10/11, 64-bit. Installer: My-TV_*_x64-setup.exe. Portable: My-TV_*_x64-portable.exe (no install; needs the Microsoft WebView2 runtime, which Windows 10/11 already include). Windows SmartScreen may warn because the files are not code-signed: choose More info, then Run anyway. SHA-256 sums are in SHA256SUMS.txt."

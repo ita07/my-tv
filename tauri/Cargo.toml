@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = ["core", "server", "app"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.80"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+# unwind, not abort: one request that hits a bug must not take the whole app down (it is logged and the server
+# carries on); a panic only ends that connection's task.
+panic = "unwind"
+strip = true
+
+# Fast, small dev builds for the dependencies we do not touch.
+[profile.dev.package."*"]
+opt-level = 2
