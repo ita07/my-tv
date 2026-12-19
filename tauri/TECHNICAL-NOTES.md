@@ -199,7 +199,7 @@ None of this was checked, so none of it is claimed:
   by the owner, who reported that it plays; which kind of content (live, movie, resume) was not recorded. LG, Sony,
   other Samsung models, cast controls (pause, resume, stop) and resume-at-position on a real TV are untested.
 - **macOS and Linux.** Only Windows 10 x64 was built and run.
-- **The GitHub workflows** (`ci.yml`, `release.yml`): written, but never run on GitHub.
+- **The release workflow** (`release.yml`): written, but never run on GitHub. (`ci.yml` has run there and passed.)
 - **A machine without WebView2.** The installer's bootstrapper path was not exercised; the portable exe needs the
   runtime to be installed.
 - **Code signing.** The exe and the installer are unsigned, so Windows SmartScreen will warn ("More info", "Run
