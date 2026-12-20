@@ -9,6 +9,8 @@ Live TV, Movies and Series, with a programme guide, recordings, multiview and a 
 
 [![Download the latest release](https://img.shields.io/badge/Download-latest_release-ff7a3d?style=for-the-badge)](../../releases/latest)
 
+[![CI](https://github.com/ita07/my-tv/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ita07/my-tv/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/ita07/my-tv)](https://github.com/ita07/my-tv/releases/latest)
 ![Windows 10 and 11](https://img.shields.io/badge/Windows-10_%7C_11-0078D6)
 ![Built with Rust and Tauri](https://img.shields.io/badge/built_with-Rust_%2B_Tauri-b7410e)
 [![MIT license](https://img.shields.io/badge/license-MIT-green)](LICENSE)

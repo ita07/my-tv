@@ -1,5 +1,7 @@
 const B = process.env.BASE || 'http://127.0.0.1:8087';
 let fails = 0, T = '';
+// The server and this script read the clock separately, and the two can differ by a few milliseconds (seen on CI).
+const near = (left, minutes) => left > (minutes - 1) * 60000 && left <= minutes * 60000 + 1000;
 const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++; };
 const j = async (p, o = {}) => { const r = await fetch(B + p, { ...o, headers: { 'x-token': T, 'content-type': 'application/json' }, body: o.json ? JSON.stringify(o.json) : undefined }); return { r, d: await r.json().catch(() => ({})) }; };
 (async () => {
@@ -10,12 +12,12 @@ const j = async (p, o = {}) => { const r = await fetch(B + p, { ...o, headers: {
   ok(a.r.ok && a.d.session.expires === null, 'minutes 0 = stays on until stopped (no expiry)');
   a = await j('/api/share', { method: 'POST', json: { src, id: 101, title: 'Default time', max: 3, via: 'local' } });
   const d = a.d.session.expires - Date.now();
-  ok(d > 179 * 60000 && d <= 180 * 60000, 'no duration given: defaults to 3 hours');
+  ok(near(d, 180), 'no duration given: defaults to 3 hours');
   a = await j('/api/share/update', { method: 'POST', json: { key: k, max: 7 } });
   ok(a.r.ok && a.d.session.max === 7 && a.d.session.expires === null, 'change the people limit without touching the time');
   a = await j('/api/share/update', { method: 'POST', json: { key: k, minutes: 60 } });
   const d2 = a.d.session.expires - Date.now();
-  ok(a.r.ok && d2 > 59 * 60000 && d2 <= 60 * 60000 && a.d.session.max === 7, 'set an end time on a forever share');
+  ok(a.r.ok && near(d2, 60) && a.d.session.max === 7, 'set an end time on a forever share');
   a = await j('/api/share/update', { method: 'POST', json: { key: k, minutes: 0 } });
   ok(a.d.session.expires === null, 'and switch it back to forever');
   a = await j('/api/share/update', { method: 'POST', json: { key: k, max: 9999 } });
