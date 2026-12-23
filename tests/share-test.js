@@ -113,6 +113,35 @@ const tsAligned = (buf) => { for (let o = 0; o < 188; o++) { let good = 0; for (
   for (const k of keys) await j('/api/share/stop', { method: 'POST', json: { key: k } });
   ok((await j('/api/share')).d.sessions.length === 0, 'all stopped');
 
+  // ---- a provider that answers with garbage: nobody is shown its address, which holds the login
+  const secret = (t) => /9190|\/live\/|u\/p|password/.test(t);
+  const says = async (url) => (await fetch(url)).text();
+  const mine = async (key) => ((await j('/api/share')).d.sessions.find((x) => x.key === key) || {}).error || '';
+  const broken = (await j('/api/sources', { method: 'POST', json: { name: 'Broken', link: 'http://127.0.0.1:9190/get.php?username=u&password=p' } })).d.source.id;
+  a = await j('/api/share', { method: 'POST', json: { src: broken, id: 695, title: 'Broken', max: 2, via: 'local' } });
+  const dead = a.d.session;
+  const v6 = viewer(dead.localLink + '/live.ts');
+  await waitFor(async () => (await mine(dead.key)) !== '');
+  let told = await says(dead.localLink + '/status');
+  ok(!secret(told) && !JSON.parse(told).error, 'a guest is not told why the provider failed: ' + told);
+  let why = await mine(dead.key);
+  ok(why && !secret(why), 'the person sharing sees why, without the address: ' + why);
+  v6.ac.abort();
+  const played = await says(`${B}/s/${broken}/live/695?t=${T}&fmt=ts`);
+  ok(played && !secret(played), 'playing it in the app says why, without the address: ' + played);
+  await j('/api/share/stop', { method: 'POST', json: { key: dead.key } });
+
+  // the same in HLS mode, where the guest's player is answered with the failure
+  const list = (await j('/api/sources', { method: 'POST', json: { name: 'Broken HLS', link: 'http://127.0.0.1:9190/broken.m3u' } })).d.source;
+  const one = (await j(`/api/catalog?src=${list.id}&type=live`)).d.items[0];
+  a = await j('/api/share', { method: 'POST', json: { src: list.id, id: one.i, title: 'Broken HLS', max: 2, via: 'local' } });
+  const answer = await fetch(a.d.session.localLink + '/index.m3u8?v=viewer-aaaa');
+  told = (await answer.text()) + ' ' + (await says(a.d.session.localLink + '/status'));
+  ok(answer.status === 502 && !secret(told) && !/error sending/.test(told), 'HLS: a guest is not told why either: ' + told);
+  why = await mine(a.d.session.key);
+  ok(why && !secret(why), 'HLS: the person sharing sees why, without the address: ' + why);
+  await j('/api/share/stop', { method: 'POST', json: { key: a.d.session.key } });
+
   // ---- tunnel (fake cloudflared) / custom address
   a = await j('/api/share', { method: 'POST', json: { src, id: 100, max: 2, via: 'custom', base: 'https://my-tv.example.com/ignored/path' } });
   ok(a.d.session.link === `https://my-tv.example.com/v/${a.d.session.key}`, 'custom tunnel address builds the link');

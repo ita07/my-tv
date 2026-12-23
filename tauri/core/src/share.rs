@@ -269,14 +269,12 @@ impl Share {
             );
         }
         if sub == "/status" {
-            let (viewers, max, error) = {
+            // Guests are told nothing about the provider: what went wrong is only for the person sharing.
+            let (viewers, max) = {
                 let mut inner = lock(&s.inner);
-                (s.count(&mut inner), inner.max, inner.error.clone())
+                (s.count(&mut inner), inner.max)
             };
-            let r = resp::json(
-                200,
-                &json!({ "title": s.title, "mode": if s.ts { "ts" } else { "hls" }, "viewers": viewers, "max": max, "error": error }),
-            );
+            let r = resp::json(200, &json!({ "title": s.title, "mode": if s.ts { "ts" } else { "hls" }, "viewers": viewers, "max": max }));
             return resp::with(r, &CORS);
         }
         if let Some(lm) = RE_LIB.captures(&sub) {
@@ -537,8 +535,8 @@ impl Share {
         let r = match self.fetch_once(s, &target, ttl).await {
             Ok(r) => r,
             Err(e) => {
-                lock(&s.inner).error = Some(e.clone());
-                return resp::with(resp::text(502, e), &CORS);
+                lock(&s.inner).error = Some(e);
+                return resp::with(resp::text(502, "The channel could not be loaded"), &CORS);
             }
         };
         lock(&s.inner).error = None;

@@ -316,7 +316,7 @@ impl Cast {
             .timeout(Duration::from_secs(8))
             .send()
             .await
-            .map_err(|e| if e.is_timeout() { AppError::new("The TV did not answer") } else { util::friendly(&e) })?;
+            .map_err(|e| if e.is_timeout() { AppError::new("The TV did not answer") } else { util::friendly(e) })?;
         let status = r.status().as_u16();
         let text = r.text().await.map_err(|e| AppError::new(e.to_string()))?;
         if status >= 300 {

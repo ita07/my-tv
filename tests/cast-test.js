@@ -95,6 +95,9 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++
   st = await stats();
   ok(g.ended === 'clean' && st.open[694] === 0, `Stop from My TV ends the stream and frees the provider (${g.ended}, ${st.open[694]} still open)`);
 
+  const failed = await (await fetch(await castLive(695))).text();
+  ok(failed && !/9190|\/live\/|u\/p|password/.test(failed), 'a failing channel tells the TV nothing about the provider address: ' + failed);
+
   // 8. the cast log says why, without the provider's address or login
   let text = '';
   try { text = require('fs').readFileSync(require('path').join(process.env.DATA_DIR, 'cast.log'), 'utf8'); } catch { /* checked below */ }

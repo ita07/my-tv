@@ -81,14 +81,16 @@ impl Upstream {
 }
 
 pub fn body_stream(resp: reqwest::Response) -> impl Stream<Item = io::Result<Bytes>> + Send {
-    resp.bytes_stream().map_err(|e| io::Error::new(io::ErrorKind::ConnectionReset, e.to_string()))
+    // `without_url` wherever a request error becomes text: a provider address holds the username and password.
+    resp.bytes_stream().map_err(|e| io::Error::new(io::ErrorKind::ConnectionReset, e.without_url().to_string()))
 }
 
-/// Maps a transport error to the plain-language texts the app shows.
-pub fn friendly(e: &reqwest::Error) -> AppError {
+/// Maps a transport error to the plain-language texts the app shows. The address that failed is left out.
+pub fn friendly(e: reqwest::Error) -> AppError {
+    let e = e.without_url();
     let mut chain = String::new();
     let mut code: Option<&'static str> = None;
-    let mut src: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    let mut src: Option<&(dyn std::error::Error + 'static)> = Some(&e);
     while let Some(s) = src {
         if !chain.is_empty() {
             chain.push_str(": ");
@@ -173,7 +175,7 @@ pub async fn open(url: &str, opts: &OpenOpts) -> Res<Upstream> {
         let send = CLIENT.get(parsed.clone()).headers(headers).send();
         let resp = match tokio::time::timeout(opts.timeout, send).await {
             Err(_) => return Err(AppError::new("The provider did not answer in time")),
-            Ok(Err(e)) => return Err(friendly(&e)),
+            Ok(Err(e)) => return Err(friendly(e)),
             Ok(Ok(r)) => r,
         };
         let st = resp.status().as_u16();

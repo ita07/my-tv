@@ -24,7 +24,7 @@ loads `http://127.0.0.1:<port>/`, like a browser would. No custom protocol, no `
 | `tunnel.rs` | `cloudflared` child process; **not bundled** |
 
 The guest page is `tauri/core/assets/viewer.html` (embedded with `include_str!`). The app's own pages are `web/`
-(embedded with `rust-embed`). `tests/` holds the 133 black-box checks: build `my-tv-server`, then run `node tests/run.js`.
+(embedded with `rust-embed`). `tests/` holds the 139 black-box checks: build `my-tv-server`, then run `node tests/run.js`.
 
 ## Design decisions
 
@@ -70,6 +70,10 @@ The guest page is `tauri/core/assets/viewer.html` (embedded with `include_str!`)
     each provider connection ended and how reconnecting went (for movies only the start and the buttons pressed). It
     holds TV names, channel titles and fixed wording: no addresses and no error texts, so no login. Times are GMT. Past
     512 KB it starts over and keeps the one before as `cast.old.log`.
+14. **Error texts carry no provider address**, because the address holds the username and password. A request error
+    names the address it failed on, so it is removed (`without_url`) wherever one becomes text (`util.rs`). Share
+    guests are told nothing about a provider failure: `/v/<key>/status` has no error field and a failed HLS request
+    gets a fixed line. The person sharing still sees what went wrong.
 
 ## What the shell does
 
@@ -136,7 +140,7 @@ All found by the owner while using the app.
 
 | Server | api | cast | share | forever | Result |
 | --- | --- | --- | --- | --- | --- |
-| Rust headless (`my-tv-server.exe`, release) | 43 | 36 | 45 | 9 | ALL SUITES PASSED (133 checks) |
+| Rust headless (`my-tv-server.exe`, release) | 43 | 37 | 50 | 9 | ALL SUITES PASSED (139 checks) |
 
 `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings` are clean; `cargo deny check` reports
 advisories, bans, licenses and sources ok.

@@ -52,6 +52,9 @@ http.createServer((req, res) => {
   }
   if (p === '/xmltv.php') { let ch = ''; for (let i = 1; i <= 400; i += 1) ch += `<channel id="ch${i}.test"><display-name>Channel ${i}</display-name></channel>`; return send(res, 200, `<?xml version="1.0"?><tv>${ch}${Array.from({ length: 400 }, (_, i) => progs(i + 1)).join('\n')}</tv>`, 'application/xml'); }
   let m;
+  // Channel 695 answers with something that is not HTTP, as a broken provider or a box in between can.
+  if (/^\/live\/u\/p\/695\.(ts|m3u8)$/.test(p)) return res.socket.end('NOT-HTTP\r\n\r\n');
+  if (p === '/broken.m3u') return send(res, 200, '#EXTM3U\n#EXTINF:-1 group-title="News",Broken One\nhttp://127.0.0.1:9190/live/u/p/695.m3u8\n', 'audio/x-mpegurl');
   if ((m = /^\/live\/u\/p\/(\d+)\.m3u8$/.exec(p))) { res.writeHead(302, { location: '/hls/index.m3u8?tok=1' }); return res.end(); }
   if (/^\/hls\/index\.m3u8$/.test(p)) return send(res, 200, fs.readFileSync(path.join(D, 'hls/index.m3u8'), 'utf8'), 'application/vnd.apple.mpegurl');
   if ((m = /^\/hls\/(seg\d+\.ts)$/.exec(p))) return file(req, res, path.join(D, 'hls', m[1]), 'video/mp2t');
