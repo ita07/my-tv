@@ -4,6 +4,8 @@
 //! `my-tv-server` and the Tauri window both embed it.
 pub mod assets;
 pub mod cast;
+pub mod castlive;
+pub mod castlog;
 pub mod catalog;
 mod catalog_api;
 pub mod epg;

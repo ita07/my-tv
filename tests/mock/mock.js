@@ -15,6 +15,28 @@ function file(req, res, p, type) {
   if (r) { s = +r[1] || 0; if (r[2]) e = +r[2]; code = 206; h['content-range'] = `bytes ${s}-${e}/${st.size}`; }
   h['content-length'] = e - s + 1; res.writeHead(code, h); fs.createReadStream(p, { start: s, end: e }).pipe(res);
 }
+// Channels 690-694 go wrong the way a provider's long connection does (for the cast tests). Every packet carries
+// the number of the connection, so a test can see that a later connection took over.
+const flaky = { seen: {}, open: {} };
+function flakyLive(res, id) {
+  const n = (flaky.seen[id] = (flaky.seen[id] || 0) + 1);
+  if (id === 693 && n > 1) return send(res, 500, { error: 'busy' });
+  const packet = Buffer.alloc(188, 0xff); packet.set([0x47, 0x1f, 0xff, 0x10, n]);
+  const block = Buffer.concat(Array(20).fill(packet));
+  flaky.open[id] = (flaky.open[id] || 0) + 1;
+  res.writeHead(200, { 'content-type': 'video/mp2t' });
+  res.write(block);
+  let feed, drop;
+  if (id === 694) feed = setInterval(() => res.write(block), 100); // never goes wrong
+  else {
+    res.write(packet.subarray(0, 50)); // stops in the middle of a packet
+    drop = setTimeout(() => {
+      if (id === 691) res.socket.resetAndDestroy(); // broken
+      else if (id !== 692) res.end(); // closed; 692 goes silent and stays open
+    }, 300);
+  }
+  res.on('close', () => { flaky.open[id]--; clearInterval(feed); clearTimeout(drop); });
+}
 http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x'); const p = u.pathname; const a = u.searchParams.get('action');
   if (p === '/player_api.php') {
@@ -33,6 +55,8 @@ http.createServer((req, res) => {
   if ((m = /^\/live\/u\/p\/(\d+)\.m3u8$/.exec(p))) { res.writeHead(302, { location: '/hls/index.m3u8?tok=1' }); return res.end(); }
   if (/^\/hls\/index\.m3u8$/.test(p)) return send(res, 200, fs.readFileSync(path.join(D, 'hls/index.m3u8'), 'utf8'), 'application/vnd.apple.mpegurl');
   if ((m = /^\/hls\/(seg\d+\.ts)$/.exec(p))) return file(req, res, path.join(D, 'hls', m[1]), 'video/mp2t');
+  if (p === '/flaky') return send(res, 200, flaky);
+  if ((m = /^\/live\/u\/p\/(69[0-4])\.ts$/.exec(p))) return flakyLive(res, +m[1]);
   if (/^\/live\/u\/p\/\d+\.ts$/.test(p)) return file(req, res, path.join(D, 'live.ts'), 'video/mp2t');
   if (/^\/(movie|series)\/u\/p\/\d+\.mp4$/.test(p)) return file(req, res, path.join(D, 'movie.mp4'), 'video/mp4');
   if (p === '/list.m3u') return send(res, 200, `#EXTM3U url-tvg="http://127.0.0.1:9190/xmltv.php?username=u&password=p"\n#EXTINF:-1 tvg-id="ch1.test" tvg-logo="" group-title="News",Plain One\nhttp://127.0.0.1:9190/hls/index.m3u8\n#EXTINF:-1 group-title="Films",Some Film 2020\nhttp://127.0.0.1:9190/movie/u/p/1.mp4\n#EXTINF:-1 group-title="Shows",Show X S01E01\nhttp://127.0.0.1:9190/series/u/p/2.mp4\n#EXTINF:-1 group-title="Shows",Show X S01E02\nhttp://127.0.0.1:9190/series/u/p/3.mp4\n`, 'audio/x-mpegurl');

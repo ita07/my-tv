@@ -24,10 +24,15 @@ http.createServer((req, res) => {
       if (act === 'Seek') entry.target = /<Target>(.*?)<\/Target>/.exec(body)[1];
       if (act === 'Play' && log.length) {
         const last = [...log].reverse().find((l) => l.uri);
-        if (last) { // behave like a TV: HEAD, then GET with a range
+        // Casts titled "Flaky ..." are pulled by the test itself, so that the TV does not use up provider connections.
+        if (last && !/<dc:title>Flaky/.test(last.didl)) { // behave like a TV: HEAD, then GET with a range
           try {
             const h = await fetch(last.uri, { method: 'HEAD' }); entry.head = { status: h.status, type: h.headers.get('content-type'), dlna: h.headers.get('transfermode.dlna.org') };
-            const g = await fetch(last.uri, { headers: { range: 'bytes=0-65535' } }); const buf = Buffer.from(await g.arrayBuffer());
+            const g = await fetch(last.uri, { headers: { range: 'bytes=0-65535' } });
+            // A TV does not wait for a live stream to end: take the first part and hang up.
+            const parts = []; let size = 0;
+            for await (const c of g.body) { parts.push(c); size += c.length; if (size >= 65536) break; }
+            const buf = Buffer.concat(parts);
             entry.get = { status: g.status, bytes: buf.length, tsSync: buf[0] === 0x47 };
           } catch (e) { entry.fetchError = e.message; }
         }

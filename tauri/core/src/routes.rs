@@ -40,7 +40,7 @@ impl AppState {
         let catalog = Catalog::new(store.clone());
         let epg = Epg::new(catalog.clone());
         let rec = Recorder::new(&store);
-        let cast = Cast::new(catalog.clone());
+        let cast = Cast::new(catalog.clone(), store.data.join("cast.log"));
         let tunnel = Tunnel::new();
         let share = Share::new(catalog.clone(), tunnel.clone());
         Ok(Arc::new(AppState { store, catalog, epg, rec, cast, share, tunnel, token: random_hex(16), host }))

@@ -57,5 +57,51 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++
   r = await fetch(`http://127.0.0.1:${port}/api/boot`); ok(r.status === 404, 'cast listener does not expose the app API');
   r = await fetch(`http://127.0.0.1:${port}/p?t=wrong&u=aHR0cDovL2V4YW1wbGUuY29t`); ok(r.status === 404, 'cast listener: proxy needs its own token');
   r = await fetch(`http://127.0.0.1:${port}/`); ok(r.status === 404, 'cast listener: no static files');
+
+  // 7. the provider drops a live connection: the TV's stream stays open (channels 690-694 of the mock go wrong)
+  const castLive = async (id) => (await j('/api/cast/play', { method: 'POST', json: { device: dev.id, src, type: 'live', id, title: 'Flaky ' + id } })).d.url;
+  const stats = async () => (await fetch('http://127.0.0.1:9190/flaky')).json();
+  // Which provider connections the data came from, and whether it is still a clean run of 188-byte packets.
+  const from = (b) => { const s = new Set(); for (let i = 0; i + 188 <= b.length; i += 188) s.add(b[i + 4]); return [...s].join(); };
+  const whole = (b) => { for (let i = 0; i < b.length; i += 188) if (b[i] !== 0x47) return false; return b.length > 0; };
+  // Reads the cast address like a TV until `enough` says so, the answer ends, or time is up.
+  const pull = async (url, enough, ms) => {
+    const stop = new AbortController(); const timer = setTimeout(() => stop.abort(), ms);
+    const got = { data: Buffer.alloc(0), ended: 'open' };
+    try {
+      const res = await fetch(url, { signal: stop.signal });
+      let done = false;
+      for await (const c of res.body) { got.data = Buffer.concat([got.data, c]); if ((done = enough(got.data))) break; }
+      if (!done) got.ended = 'clean';
+    } catch { got.ended = stop.signal.aborted ? 'timeout' : 'broken'; }
+    clearTimeout(timer); stop.abort();
+    return got;
+  };
+  const summary = (g) => `${g.ended}, ${g.data.length} bytes from connections ${from(g.data) || 'none'}`;
+  let g = await pull(await castLive(690), (b) => from(b).includes('3'), 15000);
+  ok(g.ended === 'open' && from(g.data) === '1,2,3' && whole(g.data), 'provider closes the connection: the TV keeps getting whole packets (' + summary(g) + ')');
+  g = await pull(await castLive(691), (b) => from(b).includes('2'), 10000);
+  ok(g.ended === 'open' && from(g.data) === '1,2' && whole(g.data), 'provider breaks the connection: the stream goes on (' + summary(g) + ')');
+  g = await pull(await castLive(692), (b) => from(b).includes('2'), 20000);
+  ok(g.ended === 'open' && from(g.data) === '1,2' && whole(g.data), 'provider goes silent: it is asked again (' + summary(g) + ')');
+  g = await pull(await castLive(693), () => false, 25000);
+  let st = await stats();
+  ok(g.ended === 'broken' && from(g.data) === '1' && st.seen[693] === 5, `provider keeps refusing: the cast gives up after 5 tries (${summary(g)}, ${st.seen[693]} requests)`);
+  const endless = pull(await castLive(694), () => false, 8000);
+  await new Promise((r) => setTimeout(r, 1500));
+  await j('/api/cast/control', { method: 'POST', json: { device: dev.id, action: 'stop' } });
+  g = await endless;
+  await new Promise((r) => setTimeout(r, 500));
+  st = await stats();
+  ok(g.ended === 'clean' && st.open[694] === 0, `Stop from My TV ends the stream and frees the provider (${g.ended}, ${st.open[694]} still open)`);
+
+  // 8. the cast log says why, without the provider's address or login
+  let text = '';
+  try { text = require('fs').readFileSync(require('path').join(process.env.DATA_DIR, 'cast.log'), 'utf8'); } catch { /* checked below */ }
+  for (const what of ['the provider closed the connection', 'the provider connection broke', 'no data from the provider', 'reconnected', 'HTTP 500', 'gave up', 'the TV closed the connection', 'stopped from My TV']) {
+    ok(text.includes(what), 'cast log records: ' + what);
+  }
+  ok(text.includes('Flaky 690') && text.includes('Living Room'), 'cast log names the channel and the TV');
+  ok(text && !/9190|\/live\/|username|password|u\/p/.test(text), 'cast log holds no provider address or login');
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED'); process.exit(fails ? 1 : 0);
 })().catch((e) => { console.error('CRASH', e); process.exit(2); });

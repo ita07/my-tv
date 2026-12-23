@@ -1,8 +1,9 @@
 ﻿//! Stream proxy: lets the browser play provider streams (no CORS / mixed-content
 //! limits), forwards Range requests and rewrites HLS playlists so every segment also goes through here.
+use crate::error::Res;
 use crate::js::{b64u, js_trim};
 use crate::resp::{self, Resp};
-use crate::util::{self, OpenOpts};
+use crate::util::{self, OpenOpts, Upstream};
 use axum::body::Body;
 use axum::http::{HeaderMap, Response};
 use futures_util::StreamExt;
@@ -49,12 +50,24 @@ pub async fn proxy_to(url: &str, req_headers: &HeaderMap, token: &str, extra: &[
     if let Some(r) = req_headers.get("range").and_then(|v| v.to_str().ok()) {
         opts = opts.header("range", r);
     }
-    let r = proxy_inner(url, opts, token).await;
+    let r = answer(util::open(url, &opts).await, token).await;
     resp::with(r, extra)
 }
 
-async fn proxy_inner(url: &str, opts: OpenOpts, token: &str) -> Resp {
-    let up = match util::open(url, &opts).await {
+fn path_of(up: &Upstream) -> String {
+    Url::parse(&up.final_url).map(|u| u.path().to_lowercase()).unwrap_or_default()
+}
+
+/// Whether an upstream answer is (by its type or its address) an HLS playlist.
+pub(crate) fn is_playlist(up: &Upstream) -> bool {
+    let ct = up.header("content-type").unwrap_or("").to_lowercase();
+    let path = path_of(up);
+    ct.contains("mpegurl") || path.ends_with(".m3u8") || path.ends_with(".m3u")
+}
+
+/// Turns what opening the address gave into the answer for the client.
+pub(crate) async fn answer(opened: Res<Upstream>, token: &str) -> Resp {
+    let up = match opened {
         Ok(u) => u,
         Err(err) => {
             let mut r = resp::text(502, err.message);
@@ -72,10 +85,9 @@ async fn proxy_inner(url: &str, opts: OpenOpts, token: &str) -> Resp {
     }
 
     let ct = up.header("content-type").unwrap_or("").to_string();
-    let path = Url::parse(&up.final_url).map(|u| u.path().to_lowercase()).unwrap_or_default();
-    let maybe_playlist = ct.to_lowercase().contains("mpegurl") || path.ends_with(".m3u8") || path.ends_with(".m3u");
+    let path = path_of(&up);
 
-    if maybe_playlist {
+    if is_playlist(&up) {
         let final_url = up.final_url.clone();
         let mut stream = Box::pin(up.into_stream());
         let mut data: Vec<u8> = Vec::new();

@@ -1,6 +1,8 @@
 //! DLNA / UPnP casting: finds TVs on the local network (SSDP), tells them to play a
 //! stream (AVTransport), and serves that stream to the TV from a small separate listener that exposes only
 //! what is being cast.
+use crate::castlive;
+use crate::castlog::CastLog;
 use crate::catalog::Catalog;
 use crate::error::{AppError, Res};
 use crate::js::*;
@@ -15,9 +17,11 @@ use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::{TcpListener, UdpSocket};
+use tokio_util::sync::CancellationToken;
 use url::Url;
 
 static RE_LOCATION: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?im)^location:\s*(\S+)").expect("regex"));
@@ -55,7 +59,9 @@ pub struct PlayArgs {
 }
 
 struct CastEntry {
-    url: String,
+    /// The provider address, the names for the log and the signal that ends the cast.
+    stream: castlive::Live,
+    device: String,
     mime: &'static str,
     live: bool,
     at: u64,
@@ -63,6 +69,7 @@ struct CastEntry {
 
 pub struct Cast {
     catalog: Arc<Catalog>,
+    log: Arc<CastLog>,
     devices: Mutex<HashMap<String, Arc<Device>>>,
     casts: Mutex<HashMap<String, CastEntry>>,
     token: String,
@@ -135,9 +142,10 @@ fn mime_of(ext: &str) -> &'static str {
 }
 
 impl Cast {
-    pub fn new(catalog: Arc<Catalog>) -> Arc<Cast> {
+    pub fn new(catalog: Arc<Catalog>, log_path: PathBuf) -> Arc<Cast> {
         Arc::new(Cast {
             catalog,
+            log: Arc::new(CastLog::new(log_path)),
             devices: Mutex::new(HashMap::new()),
             casts: Mutex::new(HashMap::new()),
             token: random_hex(16),
@@ -319,13 +327,42 @@ impl Cast {
     }
 
     pub async fn control(&self, dev: &Device, action: &str) -> Res<()> {
-        match action {
-            "pause" => self.soap(dev, "Pause", &[]).await?,
-            "resume" => self.soap(dev, "Play", &[("Speed", "1".into())]).await?,
-            "stop" => self.soap(dev, "Stop", &[]).await?,
+        let sent = match action {
+            "pause" => {
+                self.note_casts(&dev.id, "paused from My TV");
+                self.soap(dev, "Pause", &[]).await
+            }
+            "resume" => {
+                self.note_casts(&dev.id, "resumed from My TV");
+                self.soap(dev, "Play", &[("Speed", "1".into())]).await
+            }
+            "stop" => {
+                self.note_casts(&dev.id, "stopped from My TV");
+                let sent = self.soap(dev, "Stop", &[]).await;
+                self.end_casts(&dev.id); // also when the TV did not answer
+                sent
+            }
             _ => return Err(AppError::new("Unknown action")),
         };
-        Ok(())
+        sent.map(|_| ())
+    }
+
+    /// A line in the cast log for what is being sent to this TV.
+    fn note_casts(&self, device: &str, what: &str) {
+        for c in lock(&self.casts).values().filter(|c| c.device == device) {
+            c.stream.note(what);
+        }
+    }
+
+    /// Ends what is being sent to a TV, so that the provider connection is given back.
+    fn end_casts(&self, device: &str) {
+        lock(&self.casts).retain(|_, c| {
+            let other = c.device != device;
+            if !other {
+                c.stream.cancel.cancel();
+            }
+            other
+        });
     }
 
     pub async fn play(self: &Arc<Self>, dev: Arc<Device>, src: &Source, a: PlayArgs) -> Res<Value> {
@@ -342,12 +379,6 @@ impl Cast {
         };
         let mime = mime_of(&guess);
         let key = random_hex(12);
-        {
-            let mut casts = lock(&self.casts);
-            casts.insert(key.clone(), CastEntry { url: upstream, mime, live, at: now_ms() });
-            let now = now_ms();
-            casts.retain(|_, c| now.saturating_sub(c.at) <= 6 * 3_600_000);
-        }
         let port = self.ensure_server().await?;
         let url = format!("http://{}:{port}/c/{key}.{guess}", local_ip_for(&dev.ip));
         let title = a.title.clone().unwrap_or_else(|| "My TV".into());
@@ -356,7 +387,24 @@ impl Cast {
             esc(&title),
             esc(&url)
         );
+        let stream = castlive::Live {
+            url: upstream,
+            tv: dev.name.clone(),
+            title: title.clone(),
+            log: self.log.clone(),
+            cancel: CancellationToken::new(),
+            readers: Default::default(),
+        };
+        self.note_casts(&dev.id, "replaced by a new cast");
         let _ = self.soap(&dev, "Stop", &[]).await;
+        self.end_casts(&dev.id);
+        stream.note("cast started");
+        {
+            let mut casts = lock(&self.casts);
+            casts.insert(key.clone(), CastEntry { stream, device: dev.id.clone(), mime, live, at: now_ms() });
+            let now = now_ms();
+            casts.retain(|_, c| now.saturating_sub(c.at) <= 6 * 3_600_000);
+        }
         self.soap(&dev, "SetAVTransportURI", &[("CurrentURI", esc(&url)), ("CurrentURIMetaData", esc(&didl))]).await?;
         self.soap(&dev, "Play", &[("Speed", "1".into())]).await?;
         if !live && a.resume > 5.0 {
@@ -411,8 +459,8 @@ impl Cast {
         let path = parts.uri.path();
         let q = Query::parse(parts.uri.query());
         if let Some(m) = RE_CAST_PATH.captures(path) {
-            let entry = lock(&self.casts).get(&m[1]).map(|c| (c.url.clone(), c.mime, c.live));
-            let Some((url, mime, live)) = entry else { return empty(404) };
+            let entry = lock(&self.casts).get(&m[1]).map(|c| (c.stream.clone(), c.mime, c.live));
+            let Some((stream, mime, live)) = entry else { return empty(404) };
             let features = if live {
                 "DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
             } else {
@@ -425,7 +473,11 @@ impl Cast {
                 resp::set(&mut r, "accept-ranges", if live { "none" } else { "bytes" });
                 return resp::with(r, &dlna);
             }
-            return crate::proxy::proxy_to(&url, &parts.headers, &self.token, &dlna).await;
+            if live {
+                // No Range is passed on: a live stream has no positions to ask for.
+                return resp::with(castlive::serve(stream, &self.token).await, &dlna);
+            }
+            return crate::proxy::proxy_to(&stream.url, &parts.headers, &self.token, &dlna).await;
         }
         if path == "/p" && q.get("t") == Some(self.token.as_str()) {
             return crate::proxy::proxy_to(&unb64u(q.get("u").unwrap_or("")), &parts.headers, &self.token, &[]).await;
