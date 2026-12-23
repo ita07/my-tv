@@ -224,7 +224,7 @@ None of this was checked, so none of it is claimed:
   The portable exe that GitHub built for `v1.0.0` was run (a copy with another app id, mock provider, empty data
   folder): start, playlist, guide, live playback, recording, sharing to "This PC only" with a guest in a second browser,
   and a movie range request all worked. The installer was not installed, and tray Quit, casting, a real tunnel and
-  SmartScreen were not tried with that build.
+  SmartScreen were not tried with that build. The files GitHub built for `v1.0.1` were not run.
 - **A machine without WebView2.** The installer's bootstrapper path was not exercised; the portable exe needs the
   runtime to be installed.
 - **Code signing.** The exe and the installer are unsigned, so Windows SmartScreen will warn ("More info", "Run

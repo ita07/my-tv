@@ -347,7 +347,7 @@ async fn api(st: &Arc<AppState>, parts: &Parts, p: &str, q: &Query, body: Body) 
     let ok = || Ok(resp::json(200, &json!({ "ok": true })));
 
     if p == "/api/boot" {
-        return Ok(resp::json(200, &json!({ "token": st.token, "pin": st.store.has_pin(), "version": "1.0.0" })));
+        return Ok(resp::json(200, &json!({ "token": st.token, "pin": st.store.has_pin(), "version": "1.0.1" })));
     }
 
     if p == "/api/sources" {

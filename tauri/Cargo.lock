@@ -2215,7 +2215,7 @@ dependencies = [
 
 [[package]]
 name = "my-tv"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "my-tv-core",
  "tauri",
@@ -2229,7 +2229,7 @@ dependencies = [
 
 [[package]]
 name = "my-tv-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "async-compression",
  "axum",
@@ -2258,7 +2258,7 @@ dependencies = [
 
 [[package]]
 name = "my-tv-server"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "my-tv-core",
  "tokio",
