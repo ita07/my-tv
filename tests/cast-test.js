@@ -153,6 +153,10 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++
     ok(text.includes(what), 'cast log records: ' + what);
   }
   ok(text.includes('Flaky 690') && text.includes('Living Room'), 'cast log names the channel and the TV');
+  const about = (id) => text.split('\n').filter((l) => l.includes(`"Flaky film ${id}"`)).join('\n');
+  for (const [id, what] of [[7001, 'TV connected'], [7001, 'the provider connection broke'], [7001, 'reconnected'], [7001, 'the TV has all it asked for'], [7002, 'the provider connection broke'], [7003, 'no data from the provider'], [7004, 'reconnect failed: the provider answered HTTP 500'], [7004, 'gave up'], [7005, 'cannot continue from the middle'], [7009, 'the TV closed the connection']]) {
+    ok(about(id).includes(what), `cast log records for film ${id}: ${what}`);
+  }
   ok(text && !/9190|\/live\/|username|password|u\/p/.test(text), 'cast log holds no provider address or login');
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED'); process.exit(fails ? 1 : 0);
 })().catch((e) => { console.error('CRASH', e); process.exit(2); });

@@ -95,7 +95,7 @@ impl Packets {
 }
 
 /// "6m 41s (210.3 MB)"
-fn span(time: Duration, bytes: u64) -> String {
+pub(crate) fn span(time: Duration, bytes: u64) -> String {
     let s = time.as_secs();
     format!("{}m {:02}s ({:.1} MB)", s / 60, s % 60, bytes as f64 / 1_048_576.0)
 }

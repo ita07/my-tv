@@ -24,7 +24,7 @@ loads `http://127.0.0.1:<port>/`, like a browser would. No custom protocol, no `
 | `tunnel.rs` | `cloudflared` child process; **not bundled** |
 
 The guest page is `tauri/core/assets/viewer.html` (embedded with `include_str!`). The app's own pages are `web/`
-(embedded with `rust-embed`). `tests/` holds the 147 black-box checks: build `my-tv-server`, then run `node tests/run.js`.
+(embedded with `rust-embed`). `tests/` holds the 157 black-box checks: build `my-tv-server`, then run `node tests/run.js`.
 
 ## Design decisions
 
@@ -66,11 +66,10 @@ The guest page is `tauri/core/assets/viewer.html` (embedded with `include_str!`)
     allowing one connection does not make two of them push each other out. The answer has no length, and the TV's
     `Range` header is not passed on. Stop, and a new cast to the same TV, end the old stream. HLS playlists are
     forwarded as before.
-13. **`cast.log`** in the data folder says for each live cast when it started, when the TV connected and hung up, how
-    each provider connection ended and how reconnecting went (for movies and episodes only the start and the buttons
-    pressed). It
-    holds TV names, channel titles and fixed wording: no addresses and no error texts, so no login. Times are GMT. Past
-    512 KB it starts over and keeps the one before as `cast.old.log`.
+13. **`cast.log`** in the data folder says for each cast when it started, when the TV connected and hung up, how each
+    provider connection ended and how reconnecting went. It holds TV names,
+    titles and fixed wording: no addresses and no error texts, so no login. Times are GMT. Past 512 KB it starts over
+    and keeps the one before as `cast.old.log`.
 14. **Error texts carry no provider address**, because the address holds the username and password. A request error
     names the address it failed on, so it is removed (`without_url`) wherever one becomes text (`util.rs`). Share
     guests are told nothing about a provider failure: `/v/<key>/status` has no error field and a failed HLS request
@@ -148,7 +147,7 @@ All found by the owner while using the app.
 
 | Server | api | cast | share | forever | Result |
 | --- | --- | --- | --- | --- | --- |
-| Rust headless (`my-tv-server.exe`, release) | 43 | 45 | 50 | 9 | ALL SUITES PASSED (147 checks) |
+| Rust headless (`my-tv-server.exe`, release) | 43 | 55 | 50 | 9 | ALL SUITES PASSED (157 checks) |
 
 `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings` are clean; `cargo deny check` reports
 advisories, bans, licenses and sources ok.
