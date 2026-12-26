@@ -320,7 +320,7 @@ export class Player {
     v.load();
   }
   stop() { this.media = null; this.teardown(); this.spin.hidden = true; this.msg.classList.remove('show'); this.time.textContent = ''; this.title.textContent = ''; this.subtitle.textContent = ''; }
-  destroy() { clearInterval(this.shareTimer); if (this.cast) this.castControl('stop'); this.stop(); players.delete(this); this.el.remove(); }
+  destroy() { clearInterval(this.shareTimer); clearTimeout(this.castTimer); if (this.cast) { this.castControl('stop'); this.cast = null; } this.stop(); players.delete(this); this.el.remove(); }
 
   // ------------------------------------------------------------ controls
   toggle() { const v = this.video; if (v.paused) v.play().catch(() => {}); else v.pause(); }
@@ -479,11 +479,16 @@ export class Player {
 
   async castSend(m, resume) {
     this.spin.hidden = true;
+    // A new thing on the TV: answers still coming about the one before are dropped.
+    clearTimeout(this.castTimer);
+    Object.assign(this.cast, { seq: (this.cast.seq || 0) + 1, ended: false, position: m.kind === 'live' ? 0 : resume, duration: 0 });
+    this.lastLocalPos = this.cast.position;
     this.drawCast('Sending to ' + this.cast.name + '…');
     try {
       await api.post('/api/cast/play', { device: this.cast.dev, src: m.src, type: m.type || 'live', id: m.id, ext: m.ext, title: m.title, resume });
       this.cast.paused = false;
       this.drawCast();
+      this.watchCast();
     } catch (e) {
       const name = this.cast.name;
       this.cast = null;
@@ -498,21 +503,61 @@ export class Player {
     try { await api.post('/api/cast/control', { device: this.cast.dev, action }); } catch (e) { if (action !== 'stop') toast(e.message, 'error'); }
   }
 
+  // Asks every few seconds what the TV is doing, so that the buttons match it and your place in a film is kept.
+  watchCast() {
+    clearTimeout(this.castTimer);
+    const c = this.cast, seq = c && c.seq;
+    if (!c) return;
+    const ask = async () => {
+      let s = null;
+      try { s = await api.get('/api/cast/status?device=' + c.dev); } catch { /* ask again */ }
+      if (this.cast !== c || c.seq !== seq) return;
+      if (s) this.castStatus(s);
+      if (!c.ended) this.castTimer = setTimeout(ask, 5000);
+    };
+    this.castTimer = setTimeout(ask, 5000);
+  }
+
+  castStatus(s) {
+    const c = this.cast, m = this.media;
+    if (m && m.kind !== 'live' && s.position > 0) {
+      c.position = this.lastLocalPos = s.position;
+      c.duration = s.duration;
+      if (this.opts.onProgress && s.duration > 0) this.opts.onProgress(s.position, s.duration);
+    }
+    if (s.state === 'ended') { c.ended = true; this.drawCast(); return; }
+    if ((s.state === 'playing' || s.state === 'paused') && c.paused !== (s.state === 'paused')) { // paused with the TV's remote
+      c.paused = s.state === 'paused';
+      this.drawCast();
+    }
+  }
+
   drawCast(status) {
     const c = this.cast;
     this.castBanner.hidden = !c;
     this.el.classList.toggle('casting', !!c);
     if (!c) return;
-    clear(this.castBanner).append(h('div.p-cast-box', icon('cast', 30),
-      h('div.p-cast-t', status || 'Casting to ' + c.name),
-      h('div.p-cast-sub', 'Playing on the TV. This window is not playing video.'),
-      h('div.p-msg-actions',
-        h('button', { type: 'button', onclick: async () => { c.paused = !c.paused; await this.castControl(c.paused ? 'pause' : 'resume'); this.drawCast(); } }, icon(c.paused ? 'play' : 'pause', 16), h('span', c.paused ? 'Resume' : 'Pause')),
-        h('button.primary', { type: 'button', onclick: () => this.stopCast() }, 'Stop casting'))));
+    const box = (title, sub, ...buttons) => clear(this.castBanner).append(h('div.p-cast-box', icon('cast', 30),
+      h('div.p-cast-t', title), h('div.p-cast-sub', sub), h('div.p-msg-actions', ...buttons)));
+    if (c.ended) { // the TV stopped by itself
+      const live = !this.media || this.media.kind === 'live';
+      const finished = !live && c.duration > 0 && c.position >= c.duration - 30;
+      const from = live || finished ? 0 : c.position;
+      box(c.name + (finished ? ' finished playing' : ' stopped playing'),
+        live ? 'Cast again to rejoin the channel.' : from ? `Cast again to carry on from ${dur(from)}.` : 'Cast again to start it from the beginning.',
+        h('button.primary', { type: 'button', onclick: () => this.castSend(this.media, from) }, icon('cast', 16), h('span', 'Cast again')),
+        h('button', { type: 'button', onclick: () => this.stopCast() }, icon('play', 16), h('span', 'Watch here')));
+      return;
+    }
+    box(status || 'Casting to ' + c.name, 'Playing on the TV. This window is not playing video.',
+      h('button', { type: 'button', onclick: async () => { c.paused = !c.paused; await this.castControl(c.paused ? 'pause' : 'resume'); this.drawCast(); } }, icon(c.paused ? 'play' : 'pause', 16), h('span', c.paused ? 'Resume' : 'Pause')),
+      h('button.primary', { type: 'button', onclick: () => this.stopCast() }, 'Stop casting'));
   }
 
   async stopCast() {
-    await this.castControl('stop');
+    clearTimeout(this.castTimer);
+    const sent = this.castControl('stop');
+    if (!(this.cast && this.cast.ended)) await sent; // a TV that has stopped may be off and slow to answer
     this.cast = null;
     this.drawCast();
     const m = this.media;

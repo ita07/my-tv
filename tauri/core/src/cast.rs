@@ -66,6 +66,35 @@ struct CastEntry {
     mime: &'static str,
     live: bool,
     at: u64,
+    seen: Seen,
+}
+
+/// What the TV has said about a cast since it began.
+#[derive(Clone, Copy, Default)]
+struct Seen {
+    /// It has reported playing it, or pausing it.
+    started: bool,
+    /// "Stopped" answers in a row.
+    stops: u32,
+    /// The last place it reported and the length, in seconds (films and episodes).
+    position: u64,
+    duration: u64,
+    /// The place it was asked to start from.
+    from: u64,
+}
+
+/// How long a TV gets to jump to the place it was asked to start from, before what it reports counts.
+const JUMP_MS: u64 = 10_000;
+/// A TV that has not reported playing after this long counts as stopped when it says so.
+const START_MS: u64 = 30_000;
+
+/// "1:02:03" (or "1:02:03.250") in seconds; 0 for anything else, such as "NOT_IMPLEMENTED".
+fn seconds(text: &str) -> u64 {
+    let parts: Vec<&str> = text.trim().split(':').collect();
+    if parts.len() != 3 {
+        return 0;
+    }
+    parts.iter().try_fold(0, |total, p| p.split('.').next().unwrap_or("").parse::<u64>().map(|v| total * 60 + v)).unwrap_or(0)
 }
 
 pub struct Cast {
@@ -348,6 +377,67 @@ impl Cast {
         sent.map(|_| ())
     }
 
+    /// What the TV is doing with what was cast to it: "playing", "paused", "ended" (it stopped without being asked
+    /// to by My TV), "unknown", or "none" when nothing is being cast to it. `position` and `duration` are in seconds,
+    /// for films and episodes; the last known ones are kept when the TV stops or does not answer.
+    pub async fn status(&self, dev: &Device) -> Value {
+        let none = || json!({ "state": "none", "position": 0, "duration": 0 });
+        let current = lock(&self.casts).iter().find(|(_, c)| c.device == dev.id).map(|(key, c)| (key.clone(), c.live));
+        let Some((key, live)) = current else { return none() };
+        let said = self.soap(dev, "GetTransportInfo", &[]).await.map(|x| tag(&x, "CurrentTransportState")).unwrap_or_default();
+        let playing = matches!(said.as_str(), "PLAYING" | "PAUSED_PLAYBACK");
+        let place = if playing && !live {
+            self.soap(dev, "GetPositionInfo", &[]).await.ok().map(|x| (seconds(&tag(&x, "RelTime")), seconds(&tag(&x, "TrackDuration"))))
+        } else {
+            None
+        };
+
+        let mut casts = lock(&self.casts);
+        let Some(c) = casts.get_mut(&key) else { return none() };
+        let age = now_ms().saturating_sub(c.at);
+        let state = match said.as_str() {
+            "PLAYING" | "PAUSED_PLAYBACK" => {
+                c.seen.started = true;
+                c.seen.stops = 0;
+                if let Some((position, duration)) = place {
+                    if duration > 0 {
+                        c.seen.duration = duration;
+                    }
+                    // Until it has jumped there, a TV asked to start from the middle still reports the beginning.
+                    if position > 0 && (c.seen.from == 0 || age >= JUMP_MS) {
+                        c.seen.position = position;
+                    }
+                }
+                if said == "PLAYING" {
+                    "playing"
+                } else {
+                    "paused"
+                }
+            }
+            "STOPPED" | "NO_MEDIA_PRESENT" if c.seen.started || age > START_MS => {
+                c.seen.stops = c.seen.stops.saturating_add(1);
+                // TVs say odd things now and then, so one such answer is not enough.
+                if c.seen.stops == 2 {
+                    let at = c.seen.position;
+                    let place = if at > 0 { format!(" at {}:{:02}:{:02}", at / 3600, at % 3600 / 60, at % 60) } else { String::new() };
+                    c.stream.note(&format!("the TV says it stopped{place}"));
+                }
+                if c.seen.stops >= 2 {
+                    "ended"
+                } else {
+                    "unknown"
+                }
+            }
+            // No answer says nothing either way.
+            "" => "unknown",
+            _ => {
+                c.seen.stops = 0;
+                "unknown"
+            }
+        };
+        json!({ "state": state, "position": c.seen.position, "duration": c.seen.duration })
+    }
+
     /// A line in the cast log for what is being sent to this TV.
     fn note_casts(&self, device: &str, what: &str) {
         for c in lock(&self.casts).values().filter(|c| c.device == device) {
@@ -400,9 +490,11 @@ impl Cast {
         let _ = self.soap(&dev, "Stop", &[]).await;
         self.end_casts(&dev.id);
         stream.note("cast started");
+        let from = if !live && a.resume > 5.0 { a.resume.floor() as u64 } else { 0 };
+        let seen = Seen { from, position: from, ..Seen::default() };
         {
             let mut casts = lock(&self.casts);
-            casts.insert(key.clone(), CastEntry { stream, device: dev.id.clone(), mime, live, at: now_ms() });
+            casts.insert(key.clone(), CastEntry { stream, device: dev.id.clone(), mime, live, at: now_ms(), seen });
             let now = now_ms();
             casts.retain(|_, c| now.saturating_sub(c.at) <= 6 * 3_600_000);
         }

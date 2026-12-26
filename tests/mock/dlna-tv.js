@@ -8,13 +8,27 @@ const lan = nics.find((a) => !a.address.startsWith('169.254.')) || nics[0];
 const HOST = lan ? lan.address : '127.0.0.1';
 const unesc = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
 const desc = `<?xml version="1.0"?><root xmlns="urn:schemas-upnp-org:device-1-0"><device><deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType><friendlyName>[TV] Living Room Samsung</friendlyName><manufacturer>Samsung Electronics</manufacturer><modelName>UE55-MOCK</modelName><UDN>uuid:mock-tv-1234</UDN><serviceList><service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><serviceId>urn:upnp-org:serviceId:AVTransport</serviceId><controlURL>/AVT/ctl</controlURL></service></serviceList></device></root>`;
+// What the TV says when asked what it is doing. A test can set it: /tv?state=STOPPED&rel=0:12:05&dur=0:45:00
+// (state=DEAF: the questions are not answered).
+const tv = { state: 'NO_MEDIA_PRESENT', rel: '0:00:00', dur: '0:00:00' };
+const AFTER = { SetAVTransportURI: 'STOPPED', Play: 'PLAYING', Pause: 'PAUSED_PLAYBACK', Stop: 'STOPPED' };
+const answer = (res, act, inner = '') => {
+  res.writeHead(200, { 'content-type': 'text/xml' });
+  res.end(`<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:${act}Response>${inner}</u:${act}Response></s:Body></s:Envelope>`);
+};
 http.createServer((req, res) => {
   if (req.method === 'GET' && req.url === '/dmr') { res.writeHead(200, { 'content-type': 'text/xml' }); return res.end(desc); }
   if (req.url === '/log') { res.end(JSON.stringify(log)); return; }
+  if (req.url.startsWith('/tv?')) { Object.assign(tv, Object.fromEntries(new URL(req.url, 'http://x').searchParams)); return res.end('ok'); }
   if (req.method === 'POST' && req.url === '/AVT/ctl') {
     let body = ''; req.on('data', (c) => (body += c));
     req.on('end', async () => {
       const act = /#(\w+)"/.exec(req.headers.soapaction || '')[1];
+      if (act === 'GetTransportInfo' || act === 'GetPositionInfo') {
+        if (tv.state === 'DEAF') { res.writeHead(500); return res.end(); }
+        return answer(res, act, act === 'GetTransportInfo' ? `<CurrentTransportState>${tv.state}</CurrentTransportState>` : `<TrackDuration>${tv.dur}</TrackDuration><RelTime>${tv.rel}</RelTime>`);
+      }
+      if (AFTER[act]) tv.state = AFTER[act];
       const entry = { act };
       if (act === 'SetAVTransportURI') {
         entry.uri = unesc(/<CurrentURI>([\s\S]*?)<\/CurrentURI>/.exec(body)[1]);
@@ -39,8 +53,7 @@ http.createServer((req, res) => {
       }
       log.push(entry);
       if (/Fail/.test(body)) { res.writeHead(500); return res.end('<e><errorDescription>Mock failure</errorDescription></e>'); }
-      res.writeHead(200, { 'content-type': 'text/xml' });
-      res.end(`<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:${act}Response/></s:Body></s:Envelope>`);
+      answer(res, act);
     });
     return;
   }

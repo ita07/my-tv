@@ -540,6 +540,10 @@ async fn api(st: &Arc<AppState>, parts: &Parts, p: &str, q: &Query, body: Body) 
         let manual = q.get("manual").filter(|s| !s.is_empty()).map(|s| s.to_string());
         return Ok(resp::json(200, &json!({ "devices": st.cast.list(bool_q(q, "refresh"), manual).await? })));
     }
+    if p == "/api/cast/status" {
+        let dev = st.cast.get(q.get("device").unwrap_or(""))?;
+        return Ok(resp::json(200, &st.cast.status(&dev).await));
+    }
     if p == "/api/cast/play" && m == "POST" {
         let b = read_json(body.take().unwrap_or_else(Body::empty)).await?;
         let dev = st.cast.get(&str_arg(&b, "device"))?;

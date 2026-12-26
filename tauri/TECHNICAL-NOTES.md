@@ -24,7 +24,7 @@ loads `http://127.0.0.1:<port>/`, like a browser would. No custom protocol, no `
 | `tunnel.rs` | `cloudflared` child process; **not bundled** |
 
 The guest page is `tauri/core/assets/viewer.html` (embedded with `include_str!`). The app's own pages are `web/`
-(embedded with `rust-embed`). `tests/` holds the 157 black-box checks: build `my-tv-server`, then run `node tests/run.js`.
+(embedded with `rust-embed`). `tests/` holds the 168 black-box checks: build `my-tv-server`, then run `node tests/run.js`.
 
 ## Design decisions
 
@@ -67,7 +67,7 @@ The guest page is `tauri/core/assets/viewer.html` (embedded with `include_str!`)
     `Range` header is not passed on. Stop, and a new cast to the same TV, end the old stream. HLS playlists are
     forwarded as before.
 13. **`cast.log`** in the data folder says for each cast when it started, when the TV connected and hung up, how each
-    provider connection ended and how reconnecting went. It holds TV names,
+    provider connection ended, how reconnecting went, and when the TV said it had stopped by itself. It holds TV names,
     titles and fixed wording: no addresses and no error texts, so no login. Times are GMT. Past 512 KB it starts over
     and keeps the one before as `cast.old.log`.
 14. **Error texts carry no provider address**, because the address holds the username and password. A request error
@@ -81,6 +81,11 @@ The guest page is `tauri/core/assets/viewer.html` (embedded with `include_str!`)
     than 256 KB, and a failed attempt, count against the provider; five in a row end it. As for live, only the newest of
     the TV's requests reconnects. The in-app player needs none of this: the browser engine asks again by itself, which
     is why a dropped connection shows only when casting.
+16. **The page asks the TV what it is doing** every 5 s while casting (`/api/cast/status`: `GetTransportInfo` and, for
+    films, `GetPositionInfo`). "Stopped" counts only twice in a row, and before the TV has reported playing only after
+    30 s; no answer counts as nothing. When it counts, the player offers **Cast again** (from the last reported place)
+    and **Watch here**. The reported place also updates "Continue watching". For 10 s after a cast from the middle,
+    reported places are ignored, since the TV has not jumped there yet.
 
 ## What the shell does
 
@@ -147,7 +152,7 @@ All found by the owner while using the app.
 
 | Server | api | cast | share | forever | Result |
 | --- | --- | --- | --- | --- | --- |
-| Rust headless (`my-tv-server.exe`, release) | 43 | 55 | 50 | 9 | ALL SUITES PASSED (157 checks) |
+| Rust headless (`my-tv-server.exe`, release) | 43 | 66 | 50 | 9 | ALL SUITES PASSED (168 checks) |
 
 `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings` are clean; `cargo deny check` reports
 advisories, bans, licenses and sources ok.
@@ -226,8 +231,10 @@ None of this was checked, so none of it is claimed:
   the joined stream is a clean run of packets. Whether a TV plays through the join without a glitch (timestamps may
   jump, or a few seconds may repeat) is not known, nor whether dropped connections are what ended the owner's casts.
   `cast.log` is there to find that out.
-- **Films and episodes on a real TV.** The reconnect was checked against the mock provider only. Not known: whether a
-  real provider resumes by `Range`, and how often a real TV opens more than one request at once.
+- **Films and episodes on a real TV.** The reconnect, the status questions and the two new buttons were checked against
+  the mock provider and mock TV only (the buttons in a Chromium browser pane, not in the packaged window). Not known:
+  whether a real provider resumes by `Range`, what a real TV answers while playing, paused or stopped, how often it
+  opens more than one request at once, and whether it jumps to the right place after **Cast again**.
 - **macOS and Linux.** Only Windows 10 x64 was built and run.
 - **The released installer, and parts of the released exe.** `ci.yml` and `release.yml` have run on GitHub and passed.
   The portable exe that GitHub built for `v1.0.0` was run (a copy with another app id, mock provider, empty data

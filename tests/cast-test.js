@@ -146,7 +146,48 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++
   await take(plain, 0, 4096);
   await new Promise((r) => setTimeout(r, 500));
 
-  // 9. the cast log says why, without the provider's address or login
+  // 9. what the TV is doing: asked while casting, so that the app can tell when the TV has stopped and where it was
+  const tvSays = (state, rel = '0:00:00', dur = '0:45:00') => fetch(`http://127.0.0.1:9197/tv?state=${state}&rel=${rel}&dur=${dur}`);
+  const status = async () => (await j('/api/cast/status?device=' + dev.id)).d;
+  const castWatched = (title, extra = {}) => j('/api/cast/play', { method: 'POST', json: { device: dev.id, src, type: 'movie', id: 1000, ext: 'mp4', title, ...extra } });
+  const is = (s, state, position) => s.state === state && (position === undefined || s.position === position);
+  await castWatched('Watched film');
+  await tvSays('STOPPED');
+  let s1 = await status(), s2 = await status();
+  ok(is(s1, 'unknown') && is(s2, 'unknown'), `a TV that has not started yet is not taken to have stopped (${s1.state}, ${s2.state})`);
+  await tvSays('PLAYING', '0:12:05');
+  s1 = await status();
+  ok(is(s1, 'playing', 725) && s1.duration === 2700, 'status: playing, position and length: ' + JSON.stringify(s1));
+  await tvSays('PAUSED_PLAYBACK', '0:12:07');
+  s1 = await status();
+  ok(is(s1, 'paused', 727), 'status: paused on the TV: ' + JSON.stringify(s1));
+  await tvSays('DEAF');
+  s1 = await status(); s2 = await status();
+  ok(is(s1, 'unknown', 727) && is(s2, 'unknown', 727), 'a TV that does not answer is not taken to have stopped: ' + JSON.stringify(s2));
+  await tvSays('STOPPED');
+  s1 = await status();
+  await tvSays('PLAYING', '0:12:09');
+  s2 = await status();
+  await tvSays('STOPPED');
+  const s3 = await status();
+  ok(is(s1, 'unknown') && is(s2, 'playing', 729) && is(s3, 'unknown'), `one "stopped" answer is not enough (${s1.state}, ${s2.state}, ${s3.state})`);
+  s1 = await status(); s2 = await status();
+  ok(is(s1, 'ended', 729) && s1.duration === 2700 && is(s2, 'ended', 729), 'two in a row: ended, and the place is kept: ' + JSON.stringify(s1));
+  // Just after a cast from the middle the TV still reports the start, until it has jumped there.
+  await castWatched('Film from the middle', { resume: 600 });
+  await tvSays('PLAYING', '0:00:02');
+  s1 = await status();
+  ok(is(s1, 'playing', 600), 'cast from the middle: the place is not lost before the TV gets there: ' + JSON.stringify(s1));
+  await j('/api/cast/play', { method: 'POST', json: { device: dev.id, src, type: 'live', id: 100, title: 'Watched channel' } });
+  await tvSays('PLAYING', '0:12:05');
+  s1 = await status();
+  ok(is(s1, 'playing', 0) && s1.duration === 0, 'live: state only, no place to keep: ' + JSON.stringify(s1));
+  await j('/api/cast/control', { method: 'POST', json: { device: dev.id, action: 'stop' } });
+  s1 = await status();
+  ok(is(s1, 'none'), 'nothing being cast: ' + JSON.stringify(s1));
+  ok((await j('/api/cast/status?device=nope')).r.status === 404, 'status of an unknown TV -> 404');
+
+  // 10. the cast log says why, without the provider's address or login
   let text = '';
   try { text = require('fs').readFileSync(require('path').join(process.env.DATA_DIR, 'cast.log'), 'utf8'); } catch { /* checked below */ }
   for (const what of ['the provider closed the connection', 'the provider connection broke', 'no data from the provider', 'reconnected', 'HTTP 500', 'gave up', 'the TV closed the connection', 'stopped from My TV']) {
@@ -157,6 +198,8 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++
   for (const [id, what] of [[7001, 'TV connected'], [7001, 'the provider connection broke'], [7001, 'reconnected'], [7001, 'the TV has all it asked for'], [7002, 'the provider connection broke'], [7003, 'no data from the provider'], [7004, 'reconnect failed: the provider answered HTTP 500'], [7004, 'gave up'], [7005, 'cannot continue from the middle'], [7009, 'the TV closed the connection']]) {
     ok(about(id).includes(what), `cast log records for film ${id}: ${what}`);
   }
+  const stops = text.split('\n').filter((l) => l.includes('the TV says it stopped'));
+  ok(stops.length === 1 && stops[0].includes('"Watched film"') && stops[0].includes('at 0:12:09'), 'cast log records once that the TV stopped, and where: ' + stops.join(' | '));
   ok(text && !/9190|\/live\/|username|password|u\/p/.test(text), 'cast log holds no provider address or login');
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED'); process.exit(fails ? 1 : 0);
 })().catch((e) => { console.error('CRASH', e); process.exit(2); });
