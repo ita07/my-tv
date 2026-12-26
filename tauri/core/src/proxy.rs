@@ -85,7 +85,6 @@ pub(crate) async fn answer(opened: Res<Upstream>, token: &str) -> Resp {
     }
 
     let ct = up.header("content-type").unwrap_or("").to_string();
-    let path = path_of(&up);
 
     if is_playlist(&up) {
         let final_url = up.final_url.clone();
@@ -115,17 +114,23 @@ pub(crate) async fn answer(opened: Res<Upstream>, token: &str) -> Resp {
         return r;
     }
 
+    let mut r = head_of(&up);
+    *r.body_mut() = Body::from_stream(up.into_stream());
+    r
+}
+
+/// The status and headers passed on for an upstream answer that is not a playlist, with the body still to be set.
+pub(crate) fn head_of(up: &Upstream) -> Resp {
     let mut r = Response::new(Body::empty());
-    *r.status_mut() = resp::status(status);
+    *r.status_mut() = resp::status(up.status());
     for h in PASS {
         if let Some(v) = up.header(h) {
             resp::set(&mut r, h, v);
         }
     }
     if r.headers().get("content-type").is_none() {
-        resp::set(&mut r, "content-type", if path.ends_with(".ts") { "video/mp2t" } else { "application/octet-stream" });
+        resp::set(&mut r, "content-type", if path_of(up).ends_with(".ts") { "video/mp2t" } else { "application/octet-stream" });
     }
     resp::set(&mut r, "cache-control", "no-store");
-    *r.body_mut() = Body::from_stream(up.into_stream());
     r
 }

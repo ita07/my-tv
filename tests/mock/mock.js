@@ -37,6 +37,33 @@ function flakyLive(res, id) {
   }
   res.on('close', () => { flaky.open[id]--; clearInterval(feed); clearTimeout(drop); });
 }
+// Movies 7001-7009 are files that go wrong part way. Every 4 bytes spell their own position, so a test can see that
+// nothing is missing, repeated or out of place after a reconnect.
+const BIG = Buffer.alloc(3 * 1024 * 1024); for (let i = 0; i < BIG.length; i += 4) BIG.writeUInt32BE(i, i);
+function flakyFile(req, res, id) {
+  const n = (flaky.seen[id] = (flaky.seen[id] || 0) + 1);
+  if (id === 7004 && n > 1) return send(res, 500, { error: 'busy' });
+  const r = id === 7005 && n > 1 ? null : /bytes=(\d+)-(\d*)/.exec(req.headers.range || ''); // 7005 forgets how to resume
+  const from = r ? +r[1] : 0, to = r && r[2] ? +r[2] : BIG.length - 1;
+  res.writeHead(r ? 206 : 200, { 'content-type': 'video/mp4', 'accept-ranges': 'bytes', 'content-length': to - from + 1, ...(r ? { 'content-range': `bytes ${from}-${to}/${BIG.length}` } : {}) });
+  flaky.open[id] = (flaky.open[id] || 0) + 1;
+  let feed;
+  res.on('close', () => { flaky.open[id]--; clearInterval(feed); });
+  const part = BIG.subarray(from, to + 1);
+  // How much comes before it goes wrong: always for 7001 and 7006, once for the others, never for 7009.
+  const often = id === 7001 || id === 7006;
+  const cut = id === 7009 ? 0 : often ? 700 * 1024 : n === 1 ? 1024 * 1024 : 0;
+  if (id === 7007) { // slow
+    let at = 0;
+    feed = setInterval(() => { res.write(part.subarray(at, at + 16384)); at += 16384; if (at >= part.length) { clearInterval(feed); res.end(); } }, 100);
+    return;
+  }
+  if (!cut || part.length <= cut) return res.end(part);
+  res.write(part.subarray(0, cut), () => setTimeout(() => {
+    if (id === 7002) res.socket.resetAndDestroy(); // broken
+    else if (id !== 7003) res.socket.end(); // closed; 7003 goes silent and stays open
+  }, 100));
+}
 http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x'); const p = u.pathname; const a = u.searchParams.get('action');
   if (p === '/player_api.php') {
@@ -61,6 +88,7 @@ http.createServer((req, res) => {
   if (p === '/flaky') return send(res, 200, flaky);
   if ((m = /^\/live\/u\/p\/(69[0-4])\.ts$/.exec(p))) return flakyLive(res, +m[1]);
   if (/^\/live\/u\/p\/\d+\.ts$/.test(p)) return file(req, res, path.join(D, 'live.ts'), 'video/mp2t');
+  if ((m = /^\/(?:movie|series)\/u\/p\/(700[1-9])\.mp4$/.exec(p))) return flakyFile(req, res, +m[1]);
   if (/^\/(movie|series)\/u\/p\/\d+\.mp4$/.test(p)) return file(req, res, path.join(D, 'movie.mp4'), 'video/mp4');
   if (p === '/list.m3u') return send(res, 200, `#EXTM3U url-tvg="http://127.0.0.1:9190/xmltv.php?username=u&password=p"\n#EXTINF:-1 tvg-id="ch1.test" tvg-logo="" group-title="News",Plain One\nhttp://127.0.0.1:9190/hls/index.m3u8\n#EXTINF:-1 group-title="Films",Some Film 2020\nhttp://127.0.0.1:9190/movie/u/p/1.mp4\n#EXTINF:-1 group-title="Shows",Show X S01E01\nhttp://127.0.0.1:9190/series/u/p/2.mp4\n#EXTINF:-1 group-title="Shows",Show X S01E02\nhttp://127.0.0.1:9190/series/u/p/3.mp4\n`, 'audio/x-mpegurl');
   send(res, 404, { error: 'nope' });

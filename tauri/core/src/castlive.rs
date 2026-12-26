@@ -27,9 +27,9 @@ const PACKET: usize = 188;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-/// One live cast, as the TV's connections for it need it.
+/// What one cast sends to a TV, as the TV's connections for it need it.
 #[derive(Clone)]
-pub struct Live {
+pub struct CastStream {
     pub url: String,
     pub tv: String,
     pub title: String,
@@ -40,7 +40,7 @@ pub struct Live {
     pub readers: Arc<Mutex<Vec<u64>>>,
 }
 
-impl Live {
+impl CastStream {
     pub fn note(&self, what: &str) {
         self.log.line(&self.tv, &self.title, what);
     }
@@ -102,7 +102,7 @@ fn span(time: Duration, bytes: u64) -> String {
 
 /// One TV connection, fed from one provider connection after another.
 struct Feed {
-    live: Live,
+    live: CastStream,
     id: u64,
     up: Option<Pin<Box<dyn Stream<Item = io::Result<Bytes>> + Send>>>,
     packets: Packets,
@@ -200,7 +200,7 @@ impl Feed {
 }
 
 /// Answers a TV's request for a live channel.
-pub async fn serve(live: Live, token: &str) -> Resp {
+pub async fn serve(live: CastStream, token: &str) -> Resp {
     let up = match util::open(&live.url, &OpenOpts::new().timeout_ms(25_000)).await {
         Ok(up) if up.status() < 400 && !proxy::is_playlist(&up) => up,
         // An HLS playlist has no long connection to keep up, and errors are answered as for any other stream.

@@ -1,6 +1,7 @@
 //! DLNA / UPnP casting: finds TVs on the local network (SSDP), tells them to play a
 //! stream (AVTransport), and serves that stream to the TV from a small separate listener that exposes only
 //! what is being cast.
+use crate::castfile;
 use crate::castlive;
 use crate::castlog::CastLog;
 use crate::catalog::Catalog;
@@ -60,7 +61,7 @@ pub struct PlayArgs {
 
 struct CastEntry {
     /// The provider address, the names for the log and the signal that ends the cast.
-    stream: castlive::Live,
+    stream: castlive::CastStream,
     device: String,
     mime: &'static str,
     live: bool,
@@ -387,7 +388,7 @@ impl Cast {
             esc(&title),
             esc(&url)
         );
-        let stream = castlive::Live {
+        let stream = castlive::CastStream {
             url: upstream,
             tv: dev.name.clone(),
             title: title.clone(),
@@ -477,7 +478,8 @@ impl Cast {
                 // No Range is passed on: a live stream has no positions to ask for.
                 return resp::with(castlive::serve(stream, &self.token).await, &dlna);
             }
-            return crate::proxy::proxy_to(&stream.url, &parts.headers, &self.token, &dlna).await;
+            let range = parts.headers.get("range").and_then(|v| v.to_str().ok());
+            return resp::with(castfile::serve(stream, range, &self.token).await, &dlna);
         }
         if path == "/p" && q.get("t") == Some(self.token.as_str()) {
             return crate::proxy::proxy_to(&unb64u(q.get("u").unwrap_or("")), &parts.headers, &self.token, &[]).await;

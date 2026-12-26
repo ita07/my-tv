@@ -19,12 +19,12 @@ loads `http://127.0.0.1:<port>/`, like a browser would. No custom protocol, no `
 | `proxy.rs` | `/p` and `/s`, Range, HLS playlist rewriting |
 | `record.rs` | recordings (plain + HLS), `/rec` with ranges |
 | `cast.rs`, `rawhttp.rs` | SSDP on every LAN interface, SOAP, cast listener (default 8788) |
-| `castlive.rs`, `castlog.rs` | the live stream of a cast (reconnects to the provider), `cast.log` |
+| `castlive.rs`, `castfile.rs`, `castlog.rs` | what a cast sends: a live stream, or a film or episode (both reconnect to the provider); `cast.log` |
 | `share.rs` | hub + HLS relay + share listener (default 8789) |
 | `tunnel.rs` | `cloudflared` child process; **not bundled** |
 
 The guest page is `tauri/core/assets/viewer.html` (embedded with `include_str!`). The app's own pages are `web/`
-(embedded with `rust-embed`). `tests/` holds the 139 black-box checks: build `my-tv-server`, then run `node tests/run.js`.
+(embedded with `rust-embed`). `tests/` holds the 147 black-box checks: build `my-tv-server`, then run `node tests/run.js`.
 
 ## Design decisions
 
@@ -64,16 +64,24 @@ The guest page is `tauri/core/assets/viewer.html` (embedded with `include_str!`)
     MPEG-TS packets so that the two join cleanly. Connections shorter than 10 s and failed attempts count against the
     provider; five in a row end the cast. Only the TV's newest connection for a cast reconnects, so that a provider
     allowing one connection does not make two of them push each other out. The answer has no length, and the TV's
-    `Range` header is not passed on. Stop, and a new cast to the same TV, end the old stream. Movies and HLS playlists
-    are forwarded as before.
+    `Range` header is not passed on. Stop, and a new cast to the same TV, end the old stream. HLS playlists are
+    forwarded as before.
 13. **`cast.log`** in the data folder says for each live cast when it started, when the TV connected and hung up, how
-    each provider connection ended and how reconnecting went (for movies only the start and the buttons pressed). It
+    each provider connection ended and how reconnecting went (for movies and episodes only the start and the buttons
+    pressed). It
     holds TV names, channel titles and fixed wording: no addresses and no error texts, so no login. Times are GMT. Past
     512 KB it starts over and keeps the one before as `cast.old.log`.
 14. **Error texts carry no provider address**, because the address holds the username and password. A request error
     names the address it failed on, so it is removed (`without_url`) wherever one becomes text (`util.rs`). Share
     guests are told nothing about a provider failure: `/v/<key>/status` has no error field and a failed HLS request
     gets a fixed line. The person sharing still sees what went wrong.
+15. **A film or episode being cast is resumed by position** (`core/src/castfile.rs`). The TV is promised the length the
+    provider gave; when the connection closes, breaks or sends nothing for 8 s before that, the rest is asked for with
+    `Range` from the byte where it stopped and appended to the same answer. Only a `206` that starts exactly there, for
+    a file of the same size, is joined on; otherwise the TV's connection is ended short. A connection that brought less
+    than 256 KB, and a failed attempt, count against the provider; five in a row end it. As for live, only the newest of
+    the TV's requests reconnects. The in-app player needs none of this: the browser engine asks again by itself, which
+    is why a dropped connection shows only when casting.
 
 ## What the shell does
 
@@ -140,7 +148,7 @@ All found by the owner while using the app.
 
 | Server | api | cast | share | forever | Result |
 | --- | --- | --- | --- | --- | --- |
-| Rust headless (`my-tv-server.exe`, release) | 43 | 37 | 50 | 9 | ALL SUITES PASSED (139 checks) |
+| Rust headless (`my-tv-server.exe`, release) | 43 | 45 | 50 | 9 | ALL SUITES PASSED (147 checks) |
 
 `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings` are clean; `cargo deny check` reports
 advisories, bans, licenses and sources ok.
@@ -219,6 +227,8 @@ None of this was checked, so none of it is claimed:
   the joined stream is a clean run of packets. Whether a TV plays through the join without a glitch (timestamps may
   jump, or a few seconds may repeat) is not known, nor whether dropped connections are what ended the owner's casts.
   `cast.log` is there to find that out.
+- **Films and episodes on a real TV.** The reconnect was checked against the mock provider only. Not known: whether a
+  real provider resumes by `Range`, and how often a real TV opens more than one request at once.
 - **macOS and Linux.** Only Windows 10 x64 was built and run.
 - **The released installer, and parts of the released exe.** `ci.yml` and `release.yml` have run on GitHub and passed.
   The portable exe that GitHub built for `v1.0.0` was run (a copy with another app id, mock provider, empty data

@@ -98,7 +98,55 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++
   const failed = await (await fetch(await castLive(695))).text();
   ok(failed && !/9190|\/live\/|u\/p|password/.test(failed), 'a failing channel tells the TV nothing about the provider address: ' + failed);
 
-  // 8. the cast log says why, without the provider's address or login
+  // 8. a film or episode whose connection breaks part way: the TV still gets every byte, in order (ids 7001-7009)
+  const SIZE = 3 * 1024 * 1024;
+  const castFile = async (id, type = 'movie') => (await j('/api/cast/play', { method: 'POST', json: { device: dev.id, src, type, id, ext: 'mp4', title: 'Flaky film ' + id } })).d.url;
+  // Every 4 bytes of the mock's file spell their own position.
+  const inPlace = (b, at = 0) => { for (let i = 0; i + 4 <= b.length; i += 4) if (b.readUInt32BE(i) !== at + i) return false; return true; };
+  // Asks for the file from `at` like a TV and reads it until it ends or breaks, or `enough` bytes have come.
+  const take = async (url, at = 0, enough = Infinity) => {
+    const stop = new AbortController(); const timer = setTimeout(() => stop.abort(), 30000);
+    const got = { status: 0, length: 0, range: '', data: Buffer.alloc(0), ended: 'clean' };
+    try {
+      const res = await fetch(url, { headers: { range: `bytes=${at}-` }, signal: stop.signal });
+      Object.assign(got, { status: res.status, length: +res.headers.get('content-length'), range: res.headers.get('content-range') });
+      const parts = []; let size = 0;
+      try { for await (const c of res.body) { parts.push(c); size += c.length; if (size >= enough) { got.ended = 'left'; break; } } } catch { got.ended = stop.signal.aborted ? 'timeout' : 'broken'; }
+      got.data = Buffer.concat(parts);
+    } catch { got.ended = 'no answer'; }
+    clearTimeout(timer); stop.abort();
+    return got;
+  };
+  const told = (f) => `${f.status}, ${f.ended}, ${f.data.length} of ${f.length} bytes`;
+  const whole3 = (f, at = 0) => f.ended === 'clean' && f.data.length === SIZE - at && inPlace(f.data, at);
+  let f = await take(await castFile(7001));
+  st = await stats();
+  ok(whole3(f) && f.status === 206 && f.length === SIZE && f.range === `bytes 0-${SIZE - 1}/${SIZE}`, `film: the provider keeps closing, the TV gets the whole file (${told(f)}, ${st.seen[7001]} requests)`);
+  f = await take(await castFile(7006, 'series'), 1000000);
+  ok(whole3(f, 1000000) && f.status === 206, `episode asked for from the middle: resumed at the right place (${told(f)})`);
+  f = await take(await castFile(7002));
+  ok(whole3(f), `film: the provider breaks the connection (${told(f)})`);
+  f = await take(await castFile(7003));
+  ok(whole3(f), `film: the provider goes silent (${told(f)})`);
+  f = await take(await castFile(7004));
+  st = await stats();
+  ok(f.ended === 'broken' && f.data.length === 1024 * 1024 && inPlace(f.data) && st.seen[7004] === 6, `film: provider keeps refusing, gives up after 5 tries (${told(f)}, ${st.seen[7004]} requests)`);
+  f = await take(await castFile(7005));
+  ok(f.ended === 'broken' && f.data.length === 1024 * 1024 && inPlace(f.data), `film: provider cannot continue from the middle, nothing wrong is joined on (${told(f)})`);
+  const slow = take(await castFile(7007));
+  await new Promise((r) => setTimeout(r, 1500));
+  await j('/api/cast/control', { method: 'POST', json: { device: dev.id, action: 'stop' } });
+  f = await slow;
+  await new Promise((r) => setTimeout(r, 500));
+  st = await stats();
+  ok(f.ended === 'broken' && st.open[7007] === 0, `Stop from My TV ends a film and frees the provider (${f.ended}, ${st.open[7007]} still open)`);
+  const plain = await castFile(7009);
+  f = await take(plain);
+  ok(whole3(f), `an untroubled film arrives as before (${told(f)})`);
+  await take(plain, 0, 4096);
+  await new Promise((r) => setTimeout(r, 500));
+
+  // 9. the cast log says why, without the provider's address or login
   let text = '';
   try { text = require('fs').readFileSync(require('path').join(process.env.DATA_DIR, 'cast.log'), 'utf8'); } catch { /* checked below */ }
   for (const what of ['the provider closed the connection', 'the provider connection broke', 'no data from the provider', 'reconnected', 'HTTP 500', 'gave up', 'the TV closed the connection', 'stopped from My TV']) {
