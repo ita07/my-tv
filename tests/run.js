@@ -8,6 +8,7 @@
 // The server under test must read these environment variables:
 //   PORT       HTTP port of the app                 DATA_DIR   folder for its data (fresh and empty for every suite)
 //   CAST_PORT  (optional) DLNA cast listener port   SHARE_PORT (optional) share listener port
+//   REMOTE_PORT  (optional) phone remote listener port
 //   CLOUDFLARED  path used instead of the real cloudflared program (the suites point this at a stand-in)
 // It must serve the My TV HTTP API. Nothing else is assumed about how it is written.
 const { spawn, spawnSync } = require('child_process');
@@ -25,6 +26,8 @@ const SUITES = [
   { name: 'cast', file: 'cast-test.js', port: 8084, mocks: ['mock.js', 'dlna-tv.js'] },
   { name: 'share', file: 'share-test.js', port: 8087, mocks: ['mock.js', 'mock3.js'], fakeTunnel: true },
   { name: 'forever', file: 'forever-test.js', port: 8087, mocks: ['mock.js', 'mock3.js'] },
+  // env: more variables for this suite; seed: JSON files put in the data folder before the server starts
+  { name: 'remote', file: 'remote-test.js', port: 8090, mocks: ['mock.js', 'dlna-tv.js'], env: { REMOTE_PORT: '8190' }, seed: { 'remote.json': { on: true, key: 'a'.repeat(32) } } },
 ];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -42,7 +45,8 @@ async function runSuite(s) {
   try {
     for (const m of s.mocks) procs.push(spawn(process.execPath, [path.join(MOCK, m)], { stdio: 'ignore', windowsHide: true }));
     await sleep(700);
-    const env = { ...process.env, PORT: String(s.port), DATA_DIR: data };
+    const env = { ...process.env, PORT: String(s.port), DATA_DIR: data, ...s.env };
+    for (const [name, content] of Object.entries(s.seed || {})) fs.writeFileSync(path.join(data, name), JSON.stringify(content));
     delete env.CLOUDFLARED; delete env.EXPECT_TUNNEL;
     if (s.fakeTunnel) { env.CLOUDFLARED = path.join(MOCK, 'fake-cloudflared.js'); env.EXPECT_TUNNEL = path.join(MOCK, 'fake-cloudflared.args.txt'); }
     const server = spawn(CMD, { cwd: ROOT, env, shell: true, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });

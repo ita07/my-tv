@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#12151c">
+<title>My TV remote</title>
+<!-- an empty icon, so that the browser does not ask for one without the key -->
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; --bg: #0c0e13; --bg2: #12151c; --bg3: #1a1e29; --bg4: #232937; --line: #262c3b; --text: #eceef4; --muted: #8f97ab; --accent: #ff7a3d; --accent-ink: #1a0d05; --danger: #ff5d6c; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif; overflow-wrap: anywhere; }
+  p { margin: 0; }
+  button, select, input { font: inherit; color: var(--text); background: var(--bg4); border: 1px solid var(--line); border-radius: 10px; min-height: 44px; padding: 8px 14px; }
+  button { font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .5; }
+  .primary { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+  .sub { color: var(--muted); font-size: 13px; font-weight: 400; }
+
+  header { position: sticky; top: 0; z-index: 1; padding: 8px 12px 0; background: var(--bg2); border-bottom: 1px solid var(--line); }
+  /* Out of the way when there is little room: a phone on its side, or searching, with the keyboard open. For the whole
+     Search tab, not only while its box has the focus: a header that comes back as the box loses it lands under the
+     finger, and the tap on a result is lost. */
+  body.searching header { position: static; }
+  @media (max-height: 500px) { header { position: static; } }
+  #playlist { padding-bottom: 6px; }
+  .tvs { display: flex; align-items: center; gap: 8px; }
+  .tvs select { flex: 1; min-width: 0; }
+  #tvnote, #bar { margin-top: 8px; }
+  /* as high with buttons as without, so that the list does not move under the thumb */
+  #bar { display: flex; flex-direction: column; justify-content: center; min-height: 74px; }
+  #what { font-weight: 650; }
+  .buttons { display: flex; gap: 8px; }
+  .buttons button { flex: 1; margin-top: 8px; }
+  /* over the list, for the same reason */
+  #notices { position: fixed; z-index: 2; right: 12px; bottom: 12px; left: 12px; display: flex; flex-direction: column; gap: 8px; }
+  #notices p { padding: 12px; color: var(--danger); background: var(--bg3); border: 1px solid var(--danger); border-radius: 10px; }
+  nav { display: flex; margin-top: 8px; }
+  nav button { flex: 1; min-height: 48px; padding: 8px 2px; color: var(--muted); background: none; border: 0; border-bottom: 3px solid transparent; border-radius: 0; }
+  nav button[aria-selected=true] { color: var(--text); border-bottom-color: var(--accent); }
+
+  main { padding: 8px 12px 32px; }
+  #q { width: 100%; -webkit-appearance: none; appearance: none; }
+  h2, h3 { margin: 16px 0 4px; color: var(--muted); font-size: 13px; letter-spacing: .06em; text-transform: uppercase; }
+  h2.name { color: var(--text); font-size: 18px; letter-spacing: 0; text-transform: none; }
+  .row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 8px 4px; text-align: left; font-weight: 500; background: none; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; }
+  .row:active { background: var(--bg3); }
+  .row .text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+  .logo { flex: none; width: 40px; height: 40px; overflow: hidden; background: var(--bg3); border-radius: 8px; }
+  .logo img { display: block; width: 100%; height: 100%; object-fit: contain; }
+  .series::after { content: "›"; color: var(--muted); font-size: 22px; }
+  .ask { display: flex; gap: 8px; padding: 8px 0; }
+  .ask button { flex: 1; }
+  .hint { padding: 16px 4px; color: var(--muted); }
+  #gate { padding: 40vh 24px 0; text-align: center; font-size: 18px; }
+</style>
+</head>
+<body>
+<header>
+  <p class="sub" id="playlist">My TV</p>
+  <div class="tvs">
+    <label for="tv">TV:</label>
+    <select id="tv" disabled></select>
+    <button type="button" id="scan">Search again</button>
+  </div>
+  <p class="sub" id="tvnote" hidden></p>
+  <div id="bar" hidden>
+    <p id="what"></p>
+    <p class="sub" id="where"></p>
+    <div class="buttons">
+      <button type="button" id="pause">Pause</button>
+      <button type="button" id="stop">Stop</button>
+      <button type="button" id="again" class="primary">Play again</button>
+    </div>
+  </div>
+  <nav role="tablist">
+    <button type="button" role="tab" data-tab="favorites" aria-selected="true">Favourites</button>
+    <button type="button" role="tab" data-tab="recent" aria-selected="false">Continue</button>
+    <button type="button" role="tab" data-tab="search" aria-selected="false">Search</button>
+  </nav>
+</header>
+<main>
+  <input type="search" id="q" placeholder="Channel, film or series" aria-label="Search" autocomplete="off" enterkeyhint="search" hidden>
+  <div id="list"></div>
+</main>
+<div id="notices">
+  <p id="lost" role="alert" hidden>Cannot reach My TV. Check that the PC is on and the phone is on the same Wi-Fi.</p>
+  <p id="msg" role="alert" hidden></p>
+</div>
+<p id="gate" hidden></p>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const select = $('tv'), bar = $('bar'), list = $('list'), searchBox = $('q');
+  const tabs = document.querySelectorAll('[role=tab]');
+  const CHANGED = 'The playlist changed on the PC.';
+  const key = location.hash.slice(1); // left in the address, so that a bookmark works
+
+  let over = false; // nothing more can be done with this address
+  let lost = false; // the PC did not answer the last request
+  let tvsFailed = false, listFailed = false;
+  let busy = false; // a command is on its way
+  let paused = false;
+  let tab = 'favorites';
+  // Only the answer to the newest question of its kind is shown.
+  let nowSeq = 0, listSeq = 0;
+  let pollTimer, searchTimer, msgTimer;
+
+  // An element with these properties and child elements. Names come from the provider: they go in as textContent.
+  const el = (tag, props, ...children) => {
+    const node = Object.assign(document.createElement(tag), props);
+    node.append(...children.filter(Boolean));
+    return node;
+  };
+  const button = (textContent, onclick, className = '') => el('button', { type: 'button', textContent, onclick, className });
+  const hint = (textContent) => el('p', { textContent, className: 'hint' });
+  const clock = (seconds) => {
+    const s = Math.max(0, Math.floor(seconds || 0));
+    const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), two = (n) => String(n).padStart(2, '0');
+    return (h ? h + ':' + two(m) : m) + ':' + two(s % 60);
+  };
+
+  // Words about what went wrong; they leave by themselves.
+  function say(text) {
+    clearTimeout(msgTimer);
+    $('msg').textContent = text;
+    $('msg').hidden = !text;
+    if (text) msgTimer = setTimeout(say, 8000, '');
+  }
+
+  // Leaves only a message on the page.
+  function shut(text) {
+    over = true;
+    clearTimeout(pollTimer);
+    for (const part of document.querySelectorAll('header, main, #notices')) part.hidden = true;
+    $('gate').textContent = text;
+    $('gate').hidden = false;
+  }
+
+  function reached(yes) {
+    const back = lost && yes;
+    lost = !yes;
+    $('lost').hidden = yes;
+    // What could not be loaded meanwhile is loaded now.
+    if (back && tvsFailed) loadTvs();
+    if (back && listFailed) loadList();
+  }
+
+  // Asks the PC. A failure is thrown as an Error with the words to show, without words when the page already says it.
+  // A list can take long the first time, while the PC fetches it from the provider.
+  async function api(path, body, seconds = 30) {
+    const abort = new AbortController(), timer = setTimeout(() => abort.abort(), seconds * 1000);
+    let answer, data;
+    try {
+      answer = await fetch(path, { method: body ? 'POST' : 'GET', headers: { 'x-key': key }, body: body && JSON.stringify(body), cache: 'no-store', signal: abort.signal });
+      data = await answer.json();
+    } catch {
+      reached(false);
+      throw new Error('');
+    } finally {
+      clearTimeout(timer);
+    }
+    reached(true);
+    if (answer.status === 401) {
+      shut('This phone is no longer paired. Scan the code on the PC again.');
+      throw new Error('');
+    }
+    if (!answer.ok) throw new Error(data.error);
+    return data;
+  }
+
+  // ------------------------------------------------------------------ the TV
+
+  // The TV picked before is kept on the phone. A private window may not allow that.
+  const remembered = () => { try { return localStorage.getItem('mytv-tv'); } catch { return null; } };
+  const remember = (id) => { try { localStorage.setItem('mytv-tv', id); } catch { /* not kept */ } };
+
+  function tvNote(text) {
+    $('tvnote').textContent = text;
+    $('tvnote').hidden = !text;
+  }
+
+  async function loadTvs(refresh) {
+    $('scan').disabled = true;
+    tvNote('Looking for TVs…');
+    try {
+      showTvs((await api('/api/tvs' + (refresh ? '?refresh=1' : ''))).tvs);
+      tvsFailed = false;
+    } catch (e) {
+      tvsFailed = true;
+      tvNote('');
+      say(e.message);
+    }
+    $('scan').disabled = false;
+  }
+
+  function showTvs(tvs) {
+    const has = (id) => tvs.some((t) => t.id === id);
+    const before = remembered(), shown = select.value;
+    // The TV picked before, else the one already shown; one TV alone is picked by itself.
+    const pick = has(before) ? before : has(shown) ? shown : tvs.length === 1 ? tvs[0].id : '';
+    // Not over another remembered TV: that one may only be switched off.
+    if (pick && !before) remember(pick);
+    const options = tvs.map((t) => el('option', { value: t.id, textContent: t.name }));
+    if (!pick) options.unshift(el('option', { value: '', textContent: tvs.length ? 'Choose a TV' : 'No TV' }));
+    select.replaceChildren(...options);
+    select.value = pick;
+    select.disabled = !tvs.length;
+    tvNote(tvs.length ? '' : 'No TVs found. Turn the TV on. If it is still missing, add it once on the PC (Cast to TV).');
+    if (pick !== shown) otherTv();
+  }
+
+  function otherTv() {
+    bar.hidden = true;
+    poll();
+  }
+
+  function drawNow(now) {
+    const none = now.state === 'none', ended = now.state === 'ended';
+    paused = now.state === 'paused';
+    $('what').textContent = none ? 'Nothing from My TV on this TV' : (ended ? 'Stopped: ' : 'On TV: ') + now.title;
+    let place = '';
+    if (!none && !now.live && now.duration > 0) place = clock(now.position) + ' / ' + clock(now.duration);
+    else if (!none && !now.live && now.position > 0) place = clock(now.position);
+    $('where').textContent = place;
+    $('where').hidden = !place;
+    $('pause').textContent = paused ? 'Resume' : 'Pause';
+    $('pause').hidden = $('stop').hidden = none || ended;
+    $('again').hidden = !(ended && now.again);
+    bar.hidden = false;
+  }
+
+  // Asks what is on the TV, and again in 5 seconds while the page is visible. Without a TV it asks for the playlist,
+  // which still tells whether the PC answers. Only the newest call shows its answer and asks again.
+  async function poll() {
+    clearTimeout(pollTimer);
+    const seq = ++nowSeq, tv = select.value;
+    if (!document.hidden && !busy && !over) {
+      try {
+        const now = await api(tv ? '/api/now?tv=' + encodeURIComponent(tv) : '/api/hello');
+        if (seq === nowSeq && tv) drawNow(now);
+      } catch (e) {
+        if (seq === nowSeq && e.message) {
+          bar.hidden = true;
+          say(e.message);
+        }
+      }
+    }
+    if (seq === nowSeq && !over) pollTimer = setTimeout(poll, 5000);
+  }
+
+  // Sends /api/play or /api/control for the chosen TV, one command at a time.
+  async function send(path, what) {
+    if (!select.value) return say('Choose a TV first.');
+    if (busy) return;
+    busy = true;
+    nowSeq++; // what the TV was doing before this no longer counts
+    say('');
+    for (const b of bar.querySelectorAll('button')) b.disabled = true;
+    if (path === '/api/play') {
+      $('what').textContent = 'Sending to the TV…';
+      for (const part of bar.querySelectorAll('#where, button')) part.hidden = true;
+      bar.hidden = false;
+    }
+    try {
+      await api(path, { tv: select.value, ...what }, 180);
+    } catch (e) {
+      bar.hidden = true;
+      say(e.message);
+      if (e.message === CHANGED) loadList();
+    }
+    busy = false;
+    for (const b of bar.querySelectorAll('button')) b.disabled = false;
+    poll();
+  }
+
+  // ------------------------------------------------------------------ the lists
+
+  const show = (nodes) => list.replaceChildren(...nodes);
+
+  // One line of a list. `logo` is left out for a row without room for one.
+  function row(name, under, logo, tap) {
+    const line = el('button', { type: 'button', className: 'row' });
+    if (logo !== undefined) {
+      const box = el('span', { className: 'logo' });
+      if (logo) {
+        const picture = el('img', { loading: 'lazy', alt: '', src: logo });
+        picture.onerror = () => picture.remove();
+        box.append(picture);
+      }
+      line.append(box);
+    }
+    line.append(el('span', { className: 'text' }, el('span', { textContent: name }), under && el('span', { className: 'sub', textContent: under })));
+    line.onclick = () => tap(line);
+    return line;
+  }
+
+  // Plays at once, or asks first when there is a place worth going back to. A second tap on the row takes the two
+  // buttons away again.
+  function start(line, saved, play) {
+    if (!(saved > 20)) return play(false);
+    const open = line.nextElementSibling?.className === 'ask';
+    list.querySelector('.ask')?.remove();
+    if (open) return;
+    const chosen = (startOver) => () => {
+      list.querySelector('.ask')?.remove();
+      play(startOver);
+    };
+    line.after(el('div', { className: 'ask' }, button('Resume from ' + clock(saved), chosen(false), 'primary'), button('Start over', chosen(true))));
+  }
+
+  // A channel, a film or a series. In "Continue" a series stands for the episode watched last; elsewhere a tap on a
+  // series lists its episodes.
+  function entry(playlist, item) {
+    if (item.type === 'series' && !item.episode) {
+      const line = row(item.name, '', item.logo, () => openSeries(playlist, item));
+      line.classList.add('series');
+      return line;
+    }
+    // only "Continue" says where it was left
+    const place = item.dur !== undefined && item.saved > 0 ? clock(item.saved) + (item.dur > 0 ? ' of ' + clock(item.dur) : '') : '';
+    const under = [item.label, place].filter(Boolean).join(' · ');
+    const play = (startOver) => send('/api/play', { playlist, type: item.type, id: item.id, episode: item.episode || undefined, startOver });
+    return row(item.name, under, item.logo, (line) => start(line, item.saved, play));
+  }
+
+  function episode(playlist, series, ep) {
+    const name = ep.title ? [ep.num, ep.title].filter(Boolean).join('. ') : 'Episode ' + ep.num;
+    const play = (startOver) => send('/api/play', { playlist, type: 'series', id: series, episode: ep.id, startOver });
+    return row(name, ep.saved > 20 ? 'Watched to ' + clock(ep.saved) : '', undefined, (line) => start(line, ep.saved, play));
+  }
+
+  async function openSeries(playlist, series) {
+    clearTimeout(searchTimer); // a search still to be sent would replace the episodes
+    const seq = ++listSeq;
+    // Back puts the list up as it was, without asking the PC again.
+    const rows = [...list.childNodes], at = scrollY;
+    const head = [
+      button('‹ Back', () => {
+        listSeq++;
+        searchBox.hidden = tab !== 'search';
+        show(rows);
+        scrollTo(0, at);
+      }),
+      el('h2', { textContent: series.name, className: 'name' }),
+    ];
+    searchBox.hidden = true;
+    show([...head, hint('Loading…')]);
+    scrollTo(0, 0);
+    try {
+      const data = await api('/api/series?id=' + encodeURIComponent(series.id), undefined, 180);
+      if (seq !== listSeq) return;
+      // In another playlist the same id is another series.
+      if (data.playlist !== playlist) {
+        say(CHANGED);
+        return loadList();
+      }
+      show([...head, ...data.seasons.flatMap((s) => [el('h3', { textContent: 'Season ' + s.n }), ...s.eps.map((ep) => episode(playlist, series.id, ep))])]);
+    } catch (e) {
+      if (seq === listSeq) show([...head, hint(e.message)]);
+    }
+  }
+
+  const grouped = (data) => [['Channels', data.live], ['Films', data.movie], ['Series', data.series]]
+    .filter(([, items]) => items.length)
+    .flatMap(([title, items]) => [el('h2', { textContent: title }), ...items.map((item) => entry(data.playlist, item))]);
+
+  // Loads what the chosen tab shows, and the name of the playlist it is from.
+  async function loadList() {
+    clearTimeout(searchTimer);
+    const seq = ++listSeq, search = tab === 'search', q = searchBox.value.trim();
+    listFailed = false;
+    searchBox.hidden = !search;
+    document.body.classList.toggle('searching', search);
+    api('/api/hello').then((hello) => { $('playlist').textContent = hello.name ? 'My TV · ' + hello.name : 'My TV'; }, () => {});
+    if (search && q.length < 2) return show([hint('Type at least 2 letters.')]);
+    show([hint(search ? 'Searching…' : 'Loading…')]);
+    const path = search ? '/api/search?q=' + encodeURIComponent(q) : tab === 'recent' ? '/api/recent' : '/api/favorites';
+    try {
+      const data = await api(path, undefined, 180);
+      if (seq !== listSeq) return;
+      const rows = tab === 'recent' ? data.items.map((item) => entry(data.playlist, item)) : grouped(data);
+      const none = search ? 'Nothing found.' : tab === 'recent' ? 'Nothing to continue.' : 'No favourites yet. Add them on the PC.';
+      show(rows.length ? rows : [hint(none)]);
+    } catch (e) {
+      if (seq !== listSeq) return;
+      listFailed = true;
+      show(e.message ? [hint(e.message)] : []);
+    }
+  }
+
+  // ------------------------------------------------------------------ the controls
+
+  $('scan').onclick = () => { say(''); loadTvs(true); };
+  select.onchange = () => { remember(select.value); say(''); otherTv(); };
+  $('pause').onclick = () => send('/api/control', { action: paused ? 'resume' : 'pause' });
+  $('stop').onclick = () => send('/api/control', { action: 'stop' });
+  $('again').onclick = () => send('/api/play', { again: true });
+  for (const picked of tabs) {
+    picked.onclick = () => {
+      tab = picked.dataset.tab;
+      for (const other of tabs) other.setAttribute('aria-selected', other === picked);
+      say('');
+      scrollTo(0, 0);
+      loadList();
+    };
+  }
+  searchBox.oninput = () => {
+    clearTimeout(searchTimer);
+    listSeq++; // an answer still on its way is for other words
+    searchTimer = setTimeout(loadList, 300);
+  };
+  searchBox.onkeydown = (e) => { if (e.key === 'Enter') searchBox.blur(); };
+
+  // a new code opened in this tab changes only what is after the #
+  addEventListener('hashchange', () => location.reload());
+  if (!key) return shut('Scan the code on the PC.');
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+  loadTvs();
+  loadList();
+  poll();
+})();
+</script>
+</body>
+</html>

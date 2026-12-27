@@ -31,7 +31,7 @@ export function watch(media, onClose) {
       : { type: 'movie', id: m.id, n: m.title, l: m.poster, x: m.ext, pos: m.resume || 0 };
     m.recentId = m.type === 'series' ? m.seriesId : m.id;
     pushRecent(entry);
-    player.play({ kind: 'vod', src, type: m.type, id: m.id, ext: m.ext, title: m.title, subtitle: m.subtitle || '', resume: m.resume || 0 });
+    player.play({ kind: 'vod', src, type: m.type, id: m.id, seriesId: m.seriesId, ext: m.ext, title: m.title, subtitle: m.subtitle || '', resume: m.resume || 0 });
     player.el.focus();
   }
 

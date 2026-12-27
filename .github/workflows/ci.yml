@@ -38,11 +38,15 @@ jobs:
         working-directory: tauri
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Unit tests
+        working-directory: tauri
+        run: cargo test -p my-tv-core
+
       - name: Build the headless server
         working-directory: tauri
         run: cargo build --release -p my-tv-server
 
-      # 118 checks (api 43, cast 21, share 45, forever 9).
+      # 308 checks (api 44, cast 90, share 50, forever 9, remote 115).
       # Uses mock providers on 127.0.0.1 and a stand-in for cloudflared; nothing leaves the machine.
       - name: Tests against the Rust server
         run: node tests/run.js --cmd "tauri\target\release\my-tv-server.exe"

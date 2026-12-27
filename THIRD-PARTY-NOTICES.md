@@ -29,7 +29,7 @@ The Windows app is built from the crates below (generated from `cargo tree`; reg
 A few crates are under the Mozilla Public License 2.0 (a file-level license): cssparser, cssparser-macros, dtoa-short, option-ext, selectors. They are used unmodified, and
 their source code is available at the links in the table. `webpki-roots` (CDLA-Permissive-2.0) provides the certificate list used to check HTTPS providers.
 
-Licenses in use: MIT OR Apache-2.0 (156); MIT (64); Apache-2.0 OR MIT (35); Unicode-3.0 (18); Unlicense OR MIT (5); MPL-2.0 (5); MIT/Apache-2.0 (4); BSD-3-Clause (3); Apache-2.0 OR ISC OR MIT (2); MIT OR Zlib OR Apache-2.0 (2); BSD-3-Clause OR Apache-2.0 (2); MIT OR Apache-2.0 OR Zlib (2); ISC (2); Unlicense/MIT (2); Apache-2.0 (2); 0BSD OR MIT OR Apache-2.0 (1); BSD-3-Clause AND MIT (1); BSD-3-Clause/MIT (1); Zlib OR Apache-2.0 OR MIT (1); Apache-2.0 AND MIT (1); CC0-1.0 OR MIT-0 OR Apache-2.0 (1); Apache-2.0 / MIT (1); Zlib (1); MIT OR BSD-3-Clause (1); MIT AND BSD-3-Clause (1); Apache-2.0 AND ISC (1); Apache-2.0 OR BSL-1.0 (1); (MIT OR Apache-2.0) AND Unicode-3.0 (1); CDLA-Permissive-2.0 (1); BSD-2-Clause OR Apache-2.0 OR MIT (1)
+Licenses in use: MIT OR Apache-2.0 (157); MIT (64); Apache-2.0 OR MIT (35); Unicode-3.0 (18); Unlicense OR MIT (5); MPL-2.0 (5); MIT/Apache-2.0 (4); BSD-3-Clause (3); Apache-2.0 OR ISC OR MIT (2); MIT OR Zlib OR Apache-2.0 (2); BSD-3-Clause OR Apache-2.0 (2); MIT OR Apache-2.0 OR Zlib (2); ISC (2); Unlicense/MIT (2); Apache-2.0 (2); 0BSD OR MIT OR Apache-2.0 (1); BSD-3-Clause AND MIT (1); BSD-3-Clause/MIT (1); Zlib OR Apache-2.0 OR MIT (1); Apache-2.0 AND MIT (1); CC0-1.0 OR MIT-0 OR Apache-2.0 (1); Apache-2.0 / MIT (1); Zlib (1); MIT OR BSD-3-Clause (1); MIT AND BSD-3-Clause (1); Apache-2.0 AND ISC (1); Apache-2.0 OR BSL-1.0 (1); (MIT OR Apache-2.0) AND Unicode-3.0 (1); CDLA-Permissive-2.0 (1); BSD-2-Clause OR Apache-2.0 OR MIT (1)
 
 | Crate | Version | License | Source |
 | --- | --- | --- | --- |
@@ -192,6 +192,7 @@ Licenses in use: MIT OR Apache-2.0 (156); MIT (64); Apache-2.0 OR MIT (35); Unic
 | precomputed-hash | 0.1.1 | MIT | https://github.com/emilio/precomputed-hash |
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 | https://github.com/dtolnay/proc-macro2 |
 | pxfm | 0.2.1 | BSD-3-Clause OR Apache-2.0 | https://github.com/awxkee/pxfm |
+| qrcode | 0.14.1 | MIT OR Apache-2.0 | https://github.com/kennytm/qrcode-rust |
 | quick-xml | 0.42.0 | MIT | https://github.com/tafia/quick-xml |
 | quote | 1.0.47 | MIT OR Apache-2.0 | https://github.com/dtolnay/quote |
 | rand | 0.8.8 | MIT OR Apache-2.0 | https://github.com/rust-random/rand |

@@ -55,7 +55,7 @@ input[type=range] { accent-color: var(--accent); }
 .nav:hover { background: var(--bg3); color: var(--text); }
 .nav.on { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
 #col { display: grid; grid-template-rows: 54px 1fr; min-width: 0; min-height: 0; }
-#top { display: flex; align-items: center; gap: 12px; padding: 0 20px; border-bottom: 1px solid var(--line); background: var(--bg); }
+#top { display: flex; align-items: center; gap: 12px; padding: 0 20px; border-bottom: 1px solid var(--line); background: var(--bg); min-width: 0; }
 #view { min-height: 0; min-width: 0; overflow: hidden; position: relative; }
 #view > * { height: 100%; }
 .toolbar { display: flex; align-items: center; gap: 10px; padding: 12px 20px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
@@ -264,6 +264,24 @@ video::cue { font-size: var(--cue-size); }
 .keys { display: grid; grid-template-columns: max-content 1fr; gap: 8px 18px; margin: 0; align-items: center; } .keys dd { margin: 0; color: var(--muted); } .keys dt { margin: 0; }
 kbd { font: 600 12px/1 ui-monospace, Consolas, monospace; background: var(--bg4); border: 1px solid var(--line); border-bottom-width: 2px; padding: 4px 7px; border-radius: 6px; }
 .pin-input { width: 140px; letter-spacing: .5em; text-align: center; font-size: 22px; }
+/* phone remote: a settings card, and the same thing inside a dialog */
+.remote-on { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; width: 100%; }
+.remote .form-error { margin: 0; }
+.remote .form-error:empty, .remote-on:empty { display: none; }
+.remote-qr { width: 220px; height: 220px; background: #fff; border-radius: 8px; }
+.remote .copyrow, .remote details { width: 100%; }
+.remote summary { cursor: pointer; }
+.remote details > * + * { margin-top: 8px; }
+.modal .remote { background: none; border: 0; padding: 0; }
+.modal .remote > h2 { display: none; } /* the dialog has the same heading */
+/* top bar: what the phone has on a TV. Its titles can be long, so these chips are what gives way. */
+#top > select, #top > .chip { flex: none; }
+.tv-chips { display: flex; gap: 8px; min-width: 0; }
+.tv-chips:empty { display: none; }
+.tv-chip { min-width: 0; padding: 3px 4px 3px 12px; cursor: default; }
+.tv-chip svg { flex: none; }
+.tv-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tv-chip button { padding: 3px 12px; font-size: 13px; border-radius: 999px; color: var(--text); }
 
 /* ---- modal / toast / watch */
 [data-fs-skip] { content-visibility: hidden; } /* not drawn while the player is fullscreen (see enterFullscreen in ui.js) */
@@ -304,6 +322,7 @@ button.link { background: none; border: 0; padding: 0 4px; color: var(--accent);
 .p-cast-box { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; padding: 20px; color: #fff; }
 .p-cast-box > svg { color: var(--accent); }
 .p-cast-t { font-size: 20px; font-weight: 650; } .p-cast-sub { color: var(--muted); font-size: 14px; margin-bottom: 8px; }
+button.link.p-cast-remote { color: var(--muted); font-size: 13px; } button.link.p-cast-remote:hover { color: var(--text); }
 .player.casting video { visibility: hidden; }
 .pm-note { padding: 8px 12px; font-size: 13px; color: var(--muted); max-width: 270px; line-height: 1.4; }
 /* cast menu: compact */
@@ -359,7 +378,7 @@ label.radio input { margin-top: 3px; } label.radio span { display: flex; flex-di
 /* mini player (live channel keeps playing on other tabs) */
 #dock { position: fixed; right: 18px; bottom: 18px; z-index: 30; width: clamp(300px, 26vw, 440px); aspect-ratio: 16 / 9; background: #000; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; box-shadow: 0 14px 48px #000c; }
 #dock .player { position: absolute; inset: 0; width: 100%; height: 100%; }
-#dock .p-top, #dock .p-controls, #dock .p-cast.mini { display: none !important; }
+#dock .p-top, #dock .p-controls, #dock .p-cast.mini, #dock .p-cast-remote { display: none !important; }
 #dock .p-cast-box { transform: scale(.62); }
 #dock .p-msg { transform: scale(.7); }
 .dock-bar { position: absolute; left: 0; right: 0; top: 0; z-index: 9; display: flex; align-items: center; gap: 4px; padding: 6px 8px; background: linear-gradient(#000d, transparent); opacity: 0; transition: opacity .15s; }

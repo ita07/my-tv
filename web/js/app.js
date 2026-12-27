@@ -8,6 +8,7 @@ import { closeWatch, isWatching } from './watch.js';
 import { addSourceDialog } from './settings.js';
 import { chip as shareChip, startChip } from './share.js';
 import { setNavigator } from './dock.js';
+import { tvChips, startTvRemote } from './tvremote.js';
 
 const VIEWS = {
   live: ['Live TV', 'tv', () => import('./live.js')],
@@ -42,7 +43,7 @@ function buildTop() {
       S.sources.map((s) => h('option', { value: s.id, selected: s.id === S.active }, s.name)));
     top.append(sel);
   }
-  top.append(h('span.grow'), shareChip);
+  top.append(h('span.grow'), tvChips, shareChip);
   if (S.pinSet && S.unlocked) top.append(h('button.chip.on', { type: 'button', title: 'Hide locked categories again', onclick: () => { setUnlocked(false); toast('Locked categories hidden'); } }, icon('unlock', 15), 'Unlocked'));
 }
 
@@ -124,4 +125,5 @@ startChip();
   buildTop();
   const hash = location.hash.slice(1);
   go(VIEWS[hash] ? hash : prefs().startView);
+  startTvRemote();
 })();

@@ -16,7 +16,8 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -43,6 +44,8 @@ pub struct Device {
     pub av_type: String,
     pub av_control: String,
     pub seen: u64,
+    /// Added by its address.
+    pub manual: bool,
 }
 
 impl Device {
@@ -57,6 +60,12 @@ pub struct PlayArgs {
     pub ext: Option<String>,
     pub title: Option<String>,
     pub resume: f64,
+    /// The series for an episode ("" when not known), else `id`.
+    pub item: String,
+    /// The phone remote asked for it.
+    pub phone: bool,
+    /// The "Continue watching" entry for it, when the PC page is to add one.
+    pub recent: Option<Value>,
 }
 
 struct CastEntry {
@@ -67,6 +76,70 @@ struct CastEntry {
     live: bool,
     at: u64,
     seen: Seen,
+    /// What it is of, as asked for (see `PlayArgs`); `src` is the playlist.
+    src: String,
+    ty: String,
+    id: String,
+    item: String,
+    ext: Option<String>,
+    phone: bool,
+    recent: Option<Value>,
+}
+
+impl CastEntry {
+    fn info(&self, key: &str) -> CastInfo {
+        let mut recent = self.recent.clone();
+        if let Some(entry) = recent.as_mut().and_then(Value::as_object_mut) {
+            entry.insert("pos".into(), json!(self.seen.position));
+            if self.seen.duration > 0 {
+                entry.insert("dur".into(), json!(self.seen.duration));
+            }
+        }
+        CastInfo {
+            key: key.to_string(),
+            device: self.device.clone(),
+            name: self.stream.tv.clone(),
+            src: self.src.clone(),
+            ty: self.ty.clone(),
+            id: self.id.clone(),
+            item: self.item.clone(),
+            ext: self.ext.clone(),
+            title: self.stream.title.clone(),
+            phone: self.phone,
+            recent,
+            position: self.seen.position,
+            duration: self.seen.duration,
+            ended: self.seen.ended(),
+        }
+    }
+}
+
+/// One cast: what is on which TV.
+pub struct CastInfo {
+    pub key: String,
+    pub device: String,
+    /// The TV's name.
+    pub name: String,
+    pub src: String,
+    pub ty: String,
+    pub id: String,
+    pub item: String,
+    pub ext: Option<String>,
+    pub title: String,
+    pub phone: bool,
+    /// The "Continue watching" entry, at the last place the TV reported.
+    pub recent: Option<Value>,
+    pub position: u64,
+    pub duration: u64,
+    /// The TV has stopped by itself.
+    pub ended: bool,
+}
+
+impl CastInfo {
+    pub fn public(&self) -> Value {
+        json!({ "key": self.key, "device": self.device, "name": self.name, "src": self.src, "type": self.ty, "id": self.id,
+            "ext": self.ext, "title": self.title, "phone": self.phone, "recent": self.recent })
+    }
 }
 
 /// What the TV has said about a cast since it began.
@@ -83,10 +156,48 @@ struct Seen {
     from: u64,
 }
 
-/// How long a TV gets to jump to the place it was asked to start from, before what it reports counts.
-const JUMP_MS: u64 = 10_000;
+impl Seen {
+    /// TVs say odd things now and then, so one "stopped" answer is not enough.
+    fn ended(&self) -> bool {
+        self.stops >= 2
+    }
+}
+
+/// What a TV is told a cast allows: a film or episode can be skipped through, a live channel cannot. A film gets these
+/// words twice, on the answer that carries it and in the description sent with the cast: a real Samsung allowed no
+/// Seek until the description had them.
+fn features(live: bool) -> &'static str {
+    if live {
+        "DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
+    } else {
+        "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
+    }
+}
+
+/// Whether a TV reporting `at` has got to the place `to`. It may land a little short, on the nearest whole picture.
+fn arrived(at: u64, to: u64) -> bool {
+    at + 15 >= to && at >= to / 2
+}
+
+/// A place in a film as the cast log writes it, "1:05:09".
+fn clock(seconds: u64) -> String {
+    format!("{}:{:02}:{:02}", seconds / 3600, seconds % 3600 / 60, seconds % 60)
+}
+
+/// A TV asked to start from the middle is looked at once a second for this many seconds, until it has got there ...
+const JUMP_LOOKS: u32 = 60;
+/// ... and told to jump at most this many times, this many looks apart.
+const JUMP_ASKS: u32 = 3;
+const JUMP_GAP: u32 = 8;
 /// A TV that has not reported playing after this long counts as stopped when it says so.
 const START_MS: u64 = 30_000;
+/// A TV that no search has found for this long leaves the list.
+const KEEP_MS: u64 = 30 * 60_000;
+
+/// Whether a TV stays in the list. One added by its address, or with something cast to it, always does.
+fn keeps(age_ms: u64, manual: bool, casting: bool) -> bool {
+    manual || casting || age_ms <= KEEP_MS
+}
 
 /// "1:02:03" (or "1:02:03.250") in seconds; 0 for anything else, such as "NOT_IMPLEMENTED".
 fn seconds(text: &str) -> u64 {
@@ -97,11 +208,19 @@ fn seconds(text: &str) -> u64 {
     parts.iter().try_fold(0, |total, p| p.split('.').next().unwrap_or("").parse::<u64>().map(|v| total * 60 + v)).unwrap_or(0)
 }
 
+/// Runs a command for a TV on a task of its own. The handler that asked for it is dropped when its page or phone goes
+/// away, and the TV must not be left with half a command.
+async fn to_the_end<T: Send + 'static>(command: impl Future<Output = Res<T>> + Send + 'static) -> Res<T> {
+    tokio::spawn(command).await.unwrap_or_else(|_| Err(AppError::new("internal error")))
+}
+
 pub struct Cast {
     catalog: Arc<Catalog>,
     log: Arc<CastLog>,
     devices: Mutex<HashMap<String, Arc<Device>>>,
     casts: Mutex<HashMap<String, CastEntry>>,
+    /// One per TV, held while something is sent to it: see `turn`.
+    turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     token: String,
     port: tokio::sync::Mutex<Option<u16>>,
     last_scan: Mutex<u64>,
@@ -120,7 +239,7 @@ fn tag(xml: &str, name: &str) -> String {
     re.and_then(|r| r.captures(xml).map(|m| unesc(js_trim(&m[1])))).unwrap_or_default()
 }
 
-fn lan_ifaces() -> Vec<(Ipv4Addr, Ipv4Addr)> {
+pub(crate) fn lan_ifaces() -> Vec<(Ipv4Addr, Ipv4Addr)> {
     if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
@@ -147,7 +266,7 @@ fn local_ip_for(device_ip: &str) -> String {
     ifs.first().map(|(ip, _)| ip.to_string()).unwrap_or_else(|| "127.0.0.1".into())
 }
 
-fn is_private(ip: IpAddr) -> bool {
+pub(crate) fn is_private(ip: IpAddr) -> bool {
     let s = match ip {
         IpAddr::V4(v) => v.to_string(),
         IpAddr::V6(v) => match v.to_ipv4_mapped() {
@@ -178,6 +297,7 @@ impl Cast {
             log: Arc::new(CastLog::new(log_path)),
             devices: Mutex::new(HashMap::new()),
             casts: Mutex::new(HashMap::new()),
+            turns: Mutex::new(HashMap::new()),
             token: random_hex(16),
             port: tokio::sync::Mutex::new(None),
             last_scan: Mutex::new(0),
@@ -240,14 +360,14 @@ impl Cast {
         let jobs = list.into_iter().map(|(loc, ip)| {
             let me = self.clone();
             async move {
-                let _ = me.describe(&loc, &ip).await;
+                let _ = me.describe(&loc, &ip, false).await;
             }
         });
         futures_util::future::join_all(jobs).await;
         *lock(&self.last_scan) = now_ms();
     }
 
-    async fn describe(&self, location: &str, ip: &str) -> Res<Option<Arc<Device>>> {
+    async fn describe(&self, location: &str, ip: &str, manual: bool) -> Res<Option<Arc<Device>>> {
         let xml =
             String::from_utf8_lossy(&util::get_buffer(location, &FetchOpts { timeout_ms: 5000, limit: 2_000_000 }).await?).into_owned();
         let udn = {
@@ -279,6 +399,9 @@ impl Cast {
         let Some((av_type, av_control)) = av else { return Ok(None) };
         let id = hex::encode(Sha1::digest(udn.as_bytes()))[..10].to_string();
         let name = tag(&xml, "friendlyName");
+        let mut devices = lock(&self.devices);
+        // Once added by its address, it stays so when a search describes it again.
+        let manual = manual || devices.get(&id).is_some_and(|d| d.manual);
         let dev = Arc::new(Device {
             id: id.clone(),
             name: if name.is_empty() { "TV".into() } else { name },
@@ -288,8 +411,9 @@ impl Cast {
             av_type,
             av_control,
             seen: now_ms(),
+            manual,
         });
-        lock(&self.devices).insert(id, dev.clone());
+        devices.insert(id, dev.clone());
         Ok(Some(dev))
     }
 
@@ -307,7 +431,7 @@ impl Cast {
         for url in tries {
             let Ok(u) = Url::parse(&url) else { continue };
             let host = u.host_str().unwrap_or("").to_string();
-            if let Ok(Some(d)) = self.describe(&url, &host).await {
+            if let Ok(Some(d)) = self.describe(&url, &host, true).await {
                 return Ok(d);
             }
         }
@@ -320,9 +444,10 @@ impl Cast {
         } else if refresh || now_ms().saturating_sub(*lock(&self.last_scan)) > 120_000 {
             self.discover(3200).await;
         }
+        let casting: HashSet<String> = lock(&self.casts).values().map(|c| c.device.clone()).collect();
         let mut devs = lock(&self.devices);
         let now = now_ms();
-        devs.retain(|_, d| now.saturating_sub(d.seen) <= 30 * 60_000);
+        devs.retain(|id, d| keeps(now.saturating_sub(d.seen), d.manual, casting.contains(id)));
         Ok(Value::Array(devs.values().map(|d| d.public()).collect()))
     }
 
@@ -346,17 +471,37 @@ impl Cast {
             .timeout(Duration::from_secs(8))
             .send()
             .await
-            .map_err(|e| if e.is_timeout() { AppError::new("The TV did not answer") } else { util::friendly(e) })?;
+            // A 502 is what the TV did: the phone remote passes those words on.
+            .map_err(|e| if e.is_timeout() { AppError::status(502, "The TV did not answer") } else { util::friendly(e) })?;
         let status = r.status().as_u16();
         let text = r.text().await.map_err(|e| AppError::new(e.to_string()))?;
         if status >= 300 {
             let d = tag(&text, "errorDescription");
-            return Err(AppError::new(if d.is_empty() { format!("The TV refused the command ({action}, HTTP {status})") } else { d }));
+            let why = if d.is_empty() { format!("The TV refused the command ({action}, HTTP {status})") } else { d };
+            return Err(AppError::status(502, why));
         }
         Ok(text)
     }
 
-    pub async fn control(&self, dev: &Device, action: &str) -> Res<()> {
+    /// Whoever sends this TV something holds its turn, so that `control` cannot find one cast on it and then act on
+    /// another that `play` has put there meanwhile.
+    fn turn(&self, device: &str) -> Arc<tokio::sync::Mutex<()>> {
+        lock(&self.turns).entry(device.to_string()).or_default().clone()
+    }
+
+    /// `meant`: the key of the cast to act on, from a page that knows it. When the TV has another of ours by now,
+    /// nothing is sent or ended and the answer is false. Carried out to the end even when the asker goes away.
+    pub async fn control(self: &Arc<Self>, dev: &Arc<Device>, action: &str, meant: Option<&str>) -> Res<bool> {
+        let (me, dev, action, meant) = (self.clone(), dev.clone(), action.to_string(), meant.map(str::to_string));
+        to_the_end(async move { me.control_now(&dev, &action, meant.as_deref()).await }).await
+    }
+
+    async fn control_now(&self, dev: &Device, action: &str, meant: Option<&str>) -> Res<bool> {
+        let turn = self.turn(&dev.id);
+        let _turn = turn.lock().await;
+        if meant.is_some_and(|key| self.cast_on(&dev.id).is_some_and(|c| c.key != key)) {
+            return Ok(false);
+        }
         let sent = match action {
             "pause" => {
                 self.note_casts(&dev.id, "paused from My TV");
@@ -374,14 +519,25 @@ impl Cast {
             }
             _ => return Err(AppError::new("Unknown action")),
         };
-        sent.map(|_| ())
+        sent.map(|_| true)
     }
 
     /// What the TV is doing with what was cast to it: "playing", "paused", "ended" (it stopped without being asked
     /// to by My TV), "unknown", or "none" when nothing is being cast to it. `position` and `duration` are in seconds,
-    /// for films and episodes; the last known ones are kept when the TV stops or does not answer.
+    /// for films and episodes; the last known ones are kept when the TV stops or does not answer. `cast` is the key of
+    /// that cast, "" with "none".
     pub async fn status(&self, dev: &Device) -> Value {
-        let none = || json!({ "state": "none", "position": 0, "duration": 0 });
+        self.ask(dev, true).await
+    }
+
+    /// `status` for a second asker: it leaves the count of "stopped" answers alone, so that asking more often cannot
+    /// weaken that rule, and reads a single one as "ended".
+    pub async fn peek(&self, dev: &Device) -> Value {
+        self.ask(dev, false).await
+    }
+
+    async fn ask(&self, dev: &Device, count: bool) -> Value {
+        let none = || json!({ "state": "none", "position": 0, "duration": 0, "cast": "" });
         let current = lock(&self.casts).iter().find(|(_, c)| c.device == dev.id).map(|(key, c)| (key.clone(), c.live));
         let Some((key, live)) = current else { return none() };
         let said = self.soap(dev, "GetTransportInfo", &[]).await.map(|x| tag(&x, "CurrentTransportState")).unwrap_or_default();
@@ -398,13 +554,19 @@ impl Cast {
         let state = match said.as_str() {
             "PLAYING" | "PAUSED_PLAYBACK" => {
                 c.seen.started = true;
-                c.seen.stops = 0;
+                if count {
+                    c.seen.stops = 0;
+                }
                 if let Some((position, duration)) = place {
                     if duration > 0 {
                         c.seen.duration = duration;
                     }
-                    // Until it has jumped there, a TV asked to start from the middle still reports the beginning.
-                    if position > 0 && (c.seen.from == 0 || age >= JUMP_MS) {
+                    // Until it gets where it was asked to start from, what a TV reports is not the place to keep: saving it
+                    // would lose the one saved before.
+                    if c.seen.from > 0 && arrived(position, c.seen.from) {
+                        c.seen.from = 0;
+                    }
+                    if position > 0 && c.seen.from == 0 {
                         c.seen.position = position;
                     }
                 }
@@ -415,14 +577,15 @@ impl Cast {
                 }
             }
             "STOPPED" | "NO_MEDIA_PRESENT" if c.seen.started || age > START_MS => {
-                c.seen.stops = c.seen.stops.saturating_add(1);
-                // TVs say odd things now and then, so one such answer is not enough.
-                if c.seen.stops == 2 {
-                    let at = c.seen.position;
-                    let place = if at > 0 { format!(" at {}:{:02}:{:02}", at / 3600, at % 3600 / 60, at % 60) } else { String::new() };
-                    c.stream.note(&format!("the TV says it stopped{place}"));
+                if count {
+                    c.seen.stops = c.seen.stops.saturating_add(1);
+                    if c.seen.stops == 2 {
+                        let at = c.seen.position;
+                        let place = if at > 0 { format!(" at {}", clock(at)) } else { String::new() };
+                        c.stream.note(&format!("the TV says it stopped{place}"));
+                    }
                 }
-                if c.seen.stops >= 2 {
+                if !count || c.seen.ended() {
                     "ended"
                 } else {
                     "unknown"
@@ -431,11 +594,22 @@ impl Cast {
             // No answer says nothing either way.
             "" => "unknown",
             _ => {
-                c.seen.stops = 0;
+                if count {
+                    c.seen.stops = 0;
+                }
                 "unknown"
             }
         };
-        json!({ "state": state, "position": c.seen.position, "duration": c.seen.duration })
+        json!({ "state": state, "position": c.seen.position, "duration": c.seen.duration, "cast": key })
+    }
+
+    /// Every cast there is, those the TV has ended included.
+    pub fn casts(&self) -> Vec<CastInfo> {
+        lock(&self.casts).iter().map(|(key, c)| c.info(key)).collect()
+    }
+
+    pub fn cast_on(&self, device: &str) -> Option<CastInfo> {
+        lock(&self.casts).iter().find(|(_, c)| c.device == device).map(|(key, c)| c.info(key))
     }
 
     /// A line in the cast log for what is being sent to this TV.
@@ -456,7 +630,13 @@ impl Cast {
         });
     }
 
+    /// Carried out to the end even when the asker goes away.
     pub async fn play(self: &Arc<Self>, dev: Arc<Device>, src: &Source, a: PlayArgs) -> Res<Value> {
+        let (me, src) = (self.clone(), src.clone());
+        to_the_end(async move { me.play_now(dev, &src, a).await }).await
+    }
+
+    async fn play_now(self: &Arc<Self>, dev: Arc<Device>, src: &Source, a: PlayArgs) -> Res<Value> {
         let live = a.ty == "live";
         let upstream = self.catalog.stream_url(src, &a.ty, &a.id, Some("ts"), a.ext.as_deref()).await?;
         let guess = if live {
@@ -473,8 +653,10 @@ impl Cast {
         let port = self.ensure_server().await?;
         let url = format!("http://{}:{port}/c/{key}.{guess}", local_ip_for(&dev.ip));
         let title = a.title.clone().unwrap_or_else(|| "My TV".into());
+        // A live channel is described as it always was, which a real TV is known to play.
+        let allows = if live { "*" } else { features(false) };
         let didl = format!(
-            "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\"><item id=\"0\" parentID=\"-1\" restricted=\"1\"><dc:title>{}</dc:title><upnp:class>object.item.videoItem</upnp:class><res protocolInfo=\"http-get:*:{mime}:*\">{}</res></item></DIDL-Lite>",
+            "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\"><item id=\"0\" parentID=\"-1\" restricted=\"1\"><dc:title>{}</dc:title><upnp:class>object.item.videoItem</upnp:class><res protocolInfo=\"http-get:*:{mime}:{allows}\">{}</res></item></DIDL-Lite>",
             esc(&title),
             esc(&url)
         );
@@ -486,31 +668,118 @@ impl Cast {
             cancel: CancellationToken::new(),
             readers: Default::default(),
         };
+        let turn = self.turn(&dev.id);
+        let _turn = turn.lock().await; // until the TV has the new cast, or has refused it
         self.note_casts(&dev.id, "replaced by a new cast");
         let _ = self.soap(&dev, "Stop", &[]).await;
         self.end_casts(&dev.id);
-        stream.note("cast started");
         let from = if !live && a.resume > 5.0 { a.resume.floor() as u64 } else { 0 };
+        if from > 0 {
+            stream.note(&format!("cast started, to carry on from {}", clock(from)));
+        } else {
+            stream.note("cast started");
+        }
         let seen = Seen { from, position: from, ..Seen::default() };
         {
             let mut casts = lock(&self.casts);
-            casts.insert(key.clone(), CastEntry { stream, device: dev.id.clone(), mime, live, at: now_ms(), seen });
+            let entry = CastEntry {
+                stream,
+                device: dev.id.clone(),
+                mime,
+                live,
+                at: now_ms(),
+                seen,
+                src: src.id.clone(),
+                ty: a.ty,
+                id: a.id,
+                item: a.item,
+                ext: a.ext,
+                phone: a.phone,
+                recent: a.recent,
+            };
+            casts.insert(key.clone(), entry);
             let now = now_ms();
             casts.retain(|_, c| now.saturating_sub(c.at) <= 6 * 3_600_000);
         }
-        self.soap(&dev, "SetAVTransportURI", &[("CurrentURI", esc(&url)), ("CurrentURIMetaData", esc(&didl))]).await?;
-        self.soap(&dev, "Play", &[("Speed", "1".into())]).await?;
-        if !live && a.resume > 5.0 {
+        let sent = async {
+            self.soap(&dev, "SetAVTransportURI", &[("CurrentURI", esc(&url)), ("CurrentURIMetaData", esc(&didl))]).await?;
+            self.soap(&dev, "Play", &[("Speed", "1".into())]).await
+        }
+        .await;
+        if let Err(e) = sent {
+            // A cast the TV refuses is forgotten.
+            if let Some(c) = lock(&self.casts).remove(&key) {
+                c.stream.cancel.cancel();
+            }
+            return Err(e);
+        }
+        if from > 0 {
             let me = self.clone();
             let d = dev.clone();
-            let t = a.resume.floor() as u64;
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(2500)).await;
-                let target = format!("{:02}:{:02}:{:02}", t / 3600, (t % 3600) / 60, t % 60);
-                let _ = me.soap(&d, "Seek", &[("Unit", "REL_TIME".into()), ("Target", target)]).await;
-            });
+            let cast = key.clone();
+            tokio::spawn(async move { me.jump(&d, &cast, from).await });
         }
-        Ok(json!({ "url": url }))
+        Ok(json!({ "url": url, "cast": key }))
+    }
+
+    /// Takes a TV that was asked to start from the middle there. It is told once it plays, because a Seek sent while it
+    /// is still loading is refused or lost, and told again while it has not got there.
+    async fn jump(&self, dev: &Device, key: &str, to: u64) {
+        // `None` once the cast is stopped or replaced by something that is not to be jumped in.
+        let on_tv = || lock(&self.casts).get(key).map(|c| c.stream.clone());
+        let (mut asked, mut rest, mut tried, mut refused, mut at) = (0, 0, false, false, 0);
+        for _ in 0..JUMP_LOOKS {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let Some(stream) = on_tv() else { return };
+            let said = self.soap(dev, "GetTransportInfo", &[]).await.map(|x| tag(&x, "CurrentTransportState")).unwrap_or_default();
+            if !matches!(said.as_str(), "PLAYING" | "PAUSED_PLAYBACK") {
+                continue;
+            }
+            if tried {
+                at = self.soap(dev, "GetPositionInfo", &[]).await.map(|x| seconds(&tag(&x, "RelTime"))).unwrap_or(0);
+                if arrived(at, to) {
+                    if let Some(c) = lock(&self.casts).get_mut(key) {
+                        c.seen.from = 0;
+                    }
+                    stream.note(&format!("jumped to {}", clock(to)));
+                    return;
+                }
+            }
+            if rest > 0 {
+                rest -= 1;
+                continue;
+            }
+            if asked == JUMP_ASKS {
+                break;
+            }
+            // A TV that gives no place may have jumped all the same, and asking again would send it back there.
+            if asked > 0 && at == 0 {
+                continue;
+            }
+            let turn = self.turn(&dev.id);
+            let _turn = turn.lock().await;
+            if on_tv().is_none() {
+                return;
+            }
+            tried = true;
+            let target = format!("{:02}:{:02}:{:02}", to / 3600, to % 3600 / 60, to % 60);
+            match self.soap(dev, "Seek", &[("Unit", "REL_TIME".into()), ("Target", target)]).await {
+                Ok(_) => (asked, rest) = (asked + 1, JUMP_GAP),
+                Err(_) => {
+                    if !refused {
+                        stream.note("the TV would not jump yet");
+                    }
+                    (refused, rest) = (true, 2);
+                }
+            }
+        }
+        if let Some(stream) = on_tv() {
+            if asked > 0 && at == 0 {
+                stream.note(&format!("told to jump to {}, but the TV does not say where it is", clock(to)));
+            } else {
+                stream.note(&format!("the TV did not jump to {}", clock(to)));
+            }
+        }
     }
 
     // ------------------------------------------------------------------ the cast listener
@@ -554,12 +823,7 @@ impl Cast {
         if let Some(m) = RE_CAST_PATH.captures(path) {
             let entry = lock(&self.casts).get(&m[1]).map(|c| (c.stream.clone(), c.mime, c.live));
             let Some((stream, mime, live)) = entry else { return empty(404) };
-            let features = if live {
-                "DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
-            } else {
-                "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
-            };
-            let dlna = [("transferMode.dlna.org", "Streaming"), ("contentFeatures.dlna.org", features)];
+            let dlna = [("transferMode.dlna.org", "Streaming"), ("contentFeatures.dlna.org", features(live))];
             if parts.method == Method::HEAD {
                 let mut r = empty(200);
                 resp::set(&mut r, "content-type", mime);
@@ -588,4 +852,17 @@ fn bind_ssdp(addr: Ipv4Addr) -> std::io::Result<UdpSocket> {
     let _ = s.set_multicast_if_v4(&addr);
     s.set_nonblocking(true)?;
     UdpSocket::from_std(s.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keeps;
+    #[test]
+    fn keeps_tvs_added_by_address_and_tvs_in_use() {
+        let old = 31 * 60_000;
+        assert!(keeps(0, false, false));
+        assert!(!keeps(old, false, false));
+        assert!(keeps(old, true, false));
+        assert!(keeps(old, false, true));
+    }
 }

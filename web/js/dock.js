@@ -57,5 +57,9 @@ export function closeDock() {
   old.remove();
 }
 
+// The phone took over: the mini player goes, unless it still has a TV (destroying it would stop that TV) or a share,
+// which carries on.
+export function closeDockUnlessCasting() { if (st && !st.player.cast && !st.player.share) closeDock(); }
+
 // Another player started (a movie, multiview…): the mini player makes room.
 export function onOtherPlaying(p) { if (st && st.player !== p) closeDock(); }

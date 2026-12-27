@@ -1,6 +1,6 @@
 //! My TV core: the local HTTP server behind the desktop app.
 //!
-//! Everything (catalog, guide, proxy, recordings, casting, sharing) lives here; the headless binary
+//! Everything (catalog, guide, proxy, recordings, casting, sharing, the phone remote) lives here; the headless binary
 //! `my-tv-server` and the Tauri window both embed it.
 pub mod assets;
 pub mod cast;
@@ -15,6 +15,8 @@ pub mod js;
 pub mod proxy;
 pub mod rawhttp;
 pub mod record;
+pub mod remote;
+pub mod remotelist;
 pub mod resp;
 pub mod routes;
 pub mod share;
@@ -93,6 +95,7 @@ pub async fn start(cfg: Config) -> Res<Running> {
         Err(e) => return Err(e.into()),
     };
     let port = listener.local_addr()?.port();
+    state.remote.resume(&state).await;
     let st = state.clone();
     let app = axum::Router::new().fallback(move |req: Request<Body>| {
         let st = st.clone();

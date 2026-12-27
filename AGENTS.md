@@ -13,6 +13,8 @@ is plain HTML, CSS and ES modules. Users bring their own playlist; the project s
 | `tauri/server/` | `my-tv-server`: the same server without a window, used by the tests |
 | `tauri/app/` | `my-tv`: the Tauri window, tray, single instance, start with Windows |
 | `tauri/core/assets/viewer.html` | the page a share guest sees |
+| `tauri/core/src/remote.rs`, `remotelist.rs` | the phone remote: its listener and commands, and what the phone may see and play |
+| `tauri/core/assets/remote.html` | the page the phone opens (the PC's side of it is `web/js/tvremote.js`) |
 | `web/` | the app's pages. No build step. `web/vendor/` is third-party code: do not edit it |
 | `tests/` | black-box test suites and mock providers |
 | `tauri/verification/` | manual checks of the page and the packaged app (each script's header says how), screenshots |
@@ -29,13 +31,14 @@ Needs Windows, stable Rust (MSVC toolchain) and Node.js (only to run the tests a
 cd tauri
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
+cargo test -p my-tv-core
 cargo build --release -p my-tv-server
 cd ..
 node tests/run.js
 ```
 
 - `node tests/run.js` must end with `ALL SUITES PASSED`. It runs the release binary, so build first. To run some
-  suites only: `node tests/run.js --only api,share` (suites: `api`, `cast`, `share`, `forever`).
+  suites only: `node tests/run.js --only api,share` (suites: `api`, `cast`, `share`, `forever`, `remote`).
 - Release builds compile `web/` into the exe, so rebuild after changing anything there.
 - Installer and portable exe: `powershell -File tauri/scripts/package.ps1`. It needs
   `cargo install tauri-cli --version "^2" --locked`, and it empties `tauri/dist/` first.
@@ -64,7 +67,11 @@ Each of these looks like something to simplify, but has a reason:
   what protect it.
 - **The listeners stay narrow.** The share listener binds to `127.0.0.1` and serves only `/v/<random key>/...`. The
   cast listener answers private network addresses only and serves only the stream being cast. Neither may expose the
-  app, the playlist or the provider login.
+  app, the playlist or the provider login. The phone remote has a port of its own (8790 by default, another free port
+  when that is busy; `REMOTE_PORT` overrides the default) and listens only while switched on. It answers private
+  network addresses only and needs its key for everything but the page itself. From the lists it gives only what the
+  remote page needs (names, ids, logos, saved places, lengths and episode numbers). It may not expose the app, the
+  playlist's link or file, or the provider login.
 - **`tauri/core/src/rawhttp.rs`** writes HTTP by hand because a real Samsung TV showed an error with hyper's answers.
   Do not replace it with hyper.
 - **The page cannot call Tauri commands**: no `invoke`, no capabilities.

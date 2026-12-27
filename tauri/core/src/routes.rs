@@ -1,11 +1,12 @@
 //! Routing, security checks, static files and the `/api/*` endpoints of the main listener.
 use crate::assets::{self, Web};
-use crate::cast::{Cast, PlayArgs};
+use crate::cast::{Cast, CastInfo, PlayArgs};
 use crate::catalog::Catalog;
 use crate::epg::Epg;
 use crate::error::{AppError, Res};
 use crate::js::*;
 use crate::record::Recorder;
+use crate::remote::Remote;
 use crate::resp::{self, Resp};
 use crate::share::{CreateArgs, Session, Share};
 use crate::store::{new_id, random_hex, Source, Store, Xtream};
@@ -30,6 +31,7 @@ pub struct AppState {
     pub cast: Arc<Cast>,
     pub share: Arc<Share>,
     pub tunnel: Arc<Tunnel>,
+    pub remote: Arc<Remote>,
     pub token: String,
     pub host: String,
 }
@@ -43,7 +45,8 @@ impl AppState {
         let cast = Cast::new(catalog.clone(), store.data.join("cast.log"));
         let tunnel = Tunnel::new();
         let share = Share::new(catalog.clone(), tunnel.clone());
-        Ok(Arc::new(AppState { store, catalog, epg, rec, cast, share, tunnel, token: random_hex(16), host }))
+        let remote = Remote::new(&store.data);
+        Ok(Arc::new(AppState { store, catalog, epg, rec, cast, share, tunnel, remote, token: random_hex(16), host }))
     }
 
     /// Stops everything that runs in the background (shares, the tunnel, recordings) and saves the data.
@@ -66,7 +69,7 @@ static RE_STREAM: Lazy<Regex> = Lazy::new(|| Regex::new(r"^/s/(\w+)/(live|movie|
 static RE_GUARDED: Lazy<Regex> = Lazy::new(|| Regex::new(r"^/(p|s|rec)(/|$)").expect("regex"));
 static RE_PIN: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\d{4}$").expect("regex"));
 
-fn ct_eq(a: &str, b: &str) -> bool {
+pub(crate) fn ct_eq(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
@@ -149,7 +152,7 @@ fn parse_link(link: &str) -> Res<Link> {
     Ok(Link::M3u(u.to_string()))
 }
 
-fn hostname(u: &str) -> String {
+pub(crate) fn hostname(u: &str) -> String {
     Url::parse(u).ok().and_then(|u| u.host_str().map(|h| h.to_string())).unwrap_or_default()
 }
 
@@ -544,6 +547,10 @@ async fn api(st: &Arc<AppState>, parts: &Parts, p: &str, q: &Query, body: Body) 
         let dev = st.cast.get(q.get("device").unwrap_or(""))?;
         return Ok(resp::json(200, &st.cast.status(&dev).await));
     }
+    if p == "/api/cast/now" {
+        let casts: Vec<Value> = st.cast.casts().iter().filter(|c| !c.ended).map(CastInfo::public).collect();
+        return Ok(resp::json(200, &json!({ "casts": casts })));
+    }
     if p == "/api/cast/play" && m == "POST" {
         let b = read_json(body.take().unwrap_or_else(Body::empty)).await?;
         let dev = st.cast.get(&str_arg(&b, "device"))?;
@@ -556,12 +563,19 @@ async fn api(st: &Arc<AppState>, parts: &Parts, p: &str, q: &Query, body: Body) 
                 0.0
             }
         };
+        let ty = js_string_opt(get_opt(&b, "type"));
+        let id = js_string_opt(get_opt(&b, "id"));
+        // An episode goes by its series too; "" when the page does not say which.
+        let item = if ty == "series" { get_opt(&b, "series").filter(|v| truthy(v)).map(js_string).unwrap_or_default() } else { id.clone() };
         let args = PlayArgs {
-            ty: js_string_opt(get_opt(&b, "type")),
-            id: js_string_opt(get_opt(&b, "id")),
+            ty,
+            id,
             ext: get_opt(&b, "ext").filter(|v| truthy(v)).map(js_string),
             title: get_opt(&b, "title").filter(|v| truthy(v)).map(js_string),
             resume,
+            item,
+            phone: false,
+            recent: None,
         };
         let r = st.cast.play(dev, &src, args).await?;
         let mut out = json!({ "ok": true });
@@ -575,8 +589,27 @@ async fn api(st: &Arc<AppState>, parts: &Parts, p: &str, q: &Query, body: Body) 
     if p == "/api/cast/control" && m == "POST" {
         let b = read_json(body.take().unwrap_or_else(Body::empty)).await?;
         let dev = st.cast.get(&str_arg(&b, "device"))?;
-        st.cast.control(&dev, &str_arg(&b, "action")).await?;
+        // Which cast the page means, so that it cannot act on a newer one: the phone's, say.
+        let meant = get_opt(&b, "cast").filter(|v| truthy(v)).map(js_string);
+        if !st.cast.control(&dev, &str_arg(&b, "action"), meant.as_deref()).await? {
+            return Ok(resp::json(200, &json!({ "ok": true, "stale": true })));
+        }
         return ok();
+    }
+
+    if p == "/api/remote" {
+        if m == "GET" {
+            return Ok(resp::json(200, &st.remote.status().await));
+        }
+        if m == "POST" {
+            let b = read_json(body.take().unwrap_or_else(Body::empty)).await?;
+            st.remote.switch(st, b.get("on") == Some(&Value::Bool(true))).await?;
+            return Ok(resp::json(200, &st.remote.status().await));
+        }
+    }
+    if p == "/api/remote/reset" && m == "POST" {
+        st.remote.reset()?;
+        return Ok(resp::json(200, &st.remote.status().await));
     }
 
     if p == "/api/share" && m == "GET" {

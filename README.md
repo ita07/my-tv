@@ -67,6 +67,32 @@ change channel or stop from My TV.
 > **"The TV did not answer"?** Set your Windows network to **Private** (Settings > Network & internet > your
 > connection > Network profile type), then try again.
 
+## 📱 Your phone as a remote
+
+Pick what is on the TV from the sofa. The remote is a web page, so there is nothing to install on the phone.
+
+1. In **Settings > Phone remote**, press **Turn on**. It is off until you do, and then stays on until you turn it off.
+   While casting, open **Use your phone as a remote…** under the casting buttons instead, so that the cast goes on.
+2. Scan the QR code with your phone. The phone and the PC must be on the same network.
+3. Choose the TV, then tap something under **Favourites**, **Continue** (Continue watching) or **Search**. Pause,
+   resume or stop from the same page.
+
+- My TV has to be running on the PC. The phone uses the playlist that is active there.
+- When the phone starts something, My TV stops its own playback, which frees that connection to your provider.
+  Recordings, shared channels and anything the PC is casting to another TV carry on, and keep using theirs.
+- The phone plays no video. It has no volume, seek, channel up/down, categories or programme guide, cannot change your
+  favourites, playlists or settings, and does not work away from home.
+- Categories locked with the PIN are not on the phone.
+- TV not listed? Start a channel or film on the PC, choose **Cast to TV > Add a TV by address**, then press
+  **Search again** on the phone. A TV added this way is forgotten when My TV restarts.
+- Page does not open? Set your Windows network to **Private**. If the PC has other network addresses, they are under
+  **Phone can't open it?** in **Settings > Phone remote**: try those too.
+
+> [!WARNING]
+> The remote uses plain HTTP. Someone who can watch the traffic on your Wi-Fi could copy its key, then see your
+> favourites and what you have been watching, search your playlist and control what your TV plays.
+> **Forget all phones** makes a copied key useless.
+
 ## 📥 Download
 
 Get it from the **[Releases](../../releases/latest)** page:

@@ -144,6 +144,12 @@ impl Catalog {
         }
     }
 
+    /// The list of one type if it is in memory, however old. Nothing is loaded for it.
+    pub fn loaded_type(&self, src: &Source, ty: &str) -> Option<Arc<Entry>> {
+        let key = if src.kind == "xtream" { ty } else { "m3u" };
+        lock(&self.mem).get(&format!("{}:{}", src.id, key)).map(|(_, e)| e.clone())
+    }
+
     /// The browser-safe catalog of one type, already serialised: `{cats, items, stale}`.
     pub async fn public_type(self: &Arc<Self>, src: &Source, ty: &str) -> Res<Vec<u8>> {
         let e = self.get_type(src, ty).await?;

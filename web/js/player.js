@@ -2,6 +2,7 @@
 import { h, icon, toast, dur, $, clear, modal, enterFullscreen } from './ui.js';
 import * as api from './api.js';
 import { shareDialog } from './share.js';
+import { remoteDialog } from './tvremote.js';
 import { onOtherPlaying } from './dock.js';
 import { prefs, setPref, src as activeSource } from './state.js';
 
@@ -27,6 +28,8 @@ export const sleep = {
 };
 
 export const pauseAll = () => players.forEach((p) => p.video.pause());
+// The phone remote has started something on this TV: see `yieldTo`.
+export const yieldToPhone = (device, note) => players.forEach((p) => p.yieldTo(device, note));
 
 function srtToVtt(t) {
   if (/^\uFEFF?WEBVTT/.test(t)) return t;
@@ -297,6 +300,32 @@ export class Player {
     this.msg.classList.add('show');
   }
 
+  // A note in the picture's place; it goes when something is played.
+  notice(text) {
+    this.el.classList.remove('idle'); // so that a film's Back button is there
+    clear(this.msg).append(h('div.p-msg-box', icon('info', 28), h('p', text)));
+    this.msg.classList.add('show');
+  }
+
+  // Nothing here may go on using the provider connection the TV now needs, or behave as if it still had that TV.
+  // Recordings, shares and casts to other TVs carry on.
+  yieldTo(device, note) {
+    const m = this.media, v = this.video;
+    if (this.cast) {
+      const c = this.cast;
+      if (c.dev !== device) return;
+      // What is still on its way from here may be what the TV ends up with: `castSend` looks once it is there.
+      if (c.sending === c.seq) { c.yielded = note; return; }
+      this.releaseCast();
+    } else {
+      if (!m || m.kind === 'rec' || this.share) return;
+      // As closing a film does: keep the place reached.
+      if (this.opts.onProgress && v.currentTime > 5 && isFinite(v.duration)) this.opts.onProgress(v.currentTime, v.duration);
+      this.stop();
+    }
+    this.notice(note);
+  }
+
   async copyLink() {
     const m = this.media;
     try {
@@ -319,7 +348,17 @@ export class Player {
     for (const t of [...v.querySelectorAll('track')]) { URL.revokeObjectURL(t.src); t.remove(); }
     v.load();
   }
-  stop() { this.media = null; this.teardown(); this.spin.hidden = true; this.msg.classList.remove('show'); this.time.textContent = ''; this.title.textContent = ''; this.subtitle.textContent = ''; }
+  stop() {
+    this.media = null;
+    this.closeMenu();
+    this.teardown();
+    this.spin.hidden = true;
+    this.msg.classList.remove('show');
+    this.time.textContent = ''; this.title.textContent = ''; this.subtitle.textContent = '';
+    // Emptying the video drops its "pause" event, so the controls are reset by hand.
+    this.seek.value = 0;
+    this.syncPlay();
+  }
   destroy() { clearInterval(this.shareTimer); clearTimeout(this.castTimer); if (this.cast) { this.castControl('stop'); this.cast = null; } this.stop(); players.delete(this); this.el.remove(); }
 
   // ------------------------------------------------------------ controls
@@ -443,7 +482,8 @@ export class Player {
         ...devs.map((d) => this.item(d.name + (d.model ? ' · ' + d.model : ''), this.cast && this.cast.dev === d.id, () => this.startCast(d))),
         ...(note ? [h('div.pm-note', note)] : []),
         h('div.pm-sep'), h('button.pm-item', { type: 'button', onclick: () => search(true) }, h('span.pm-check', icon('refresh', 14)), 'Search again'),
-        h('button.pm-item', { type: 'button', onclick: () => { this.closeMenu(); this.addTv(); } }, h('span.pm-check', icon('plus', 14)), 'Add a TV by address…'));
+        h('button.pm-item', { type: 'button', onclick: () => { this.closeMenu(); this.addTv(); } }, h('span.pm-check', icon('plus', 14)), 'Add a TV by address…'),
+        h('button.pm-item', { type: 'button', onclick: () => { this.closeMenu(); remoteDialog(); } }, h('span.pm-check'), 'Use your phone as a remote…'));
     };
     const search = async (refresh) => {
       draw([], 'Searching your network…');
@@ -481,30 +521,54 @@ export class Player {
     this.spin.hidden = true;
     // A new thing on the TV: answers still coming about the one before are dropped.
     clearTimeout(this.castTimer);
-    Object.assign(this.cast, { seq: (this.cast.seq || 0) + 1, ended: false, position: m.kind === 'live' ? 0 : resume, duration: 0 });
-    this.lastLocalPos = this.cast.position;
-    this.drawCast('Sending to ' + this.cast.name + '…');
+    const c = this.cast, seq = (c.seq || 0) + 1;
+    Object.assign(c, { seq, sending: seq, yielded: '', ended: false, position: m.kind === 'live' ? 0 : resume, duration: 0 });
+    this.lastLocalPos = c.position;
+    this.drawCast('Sending to ' + c.name + '…');
+    // While waiting, the TV may have been let go of (the phone took it) or sent something newer.
+    const stale = () => this.cast !== c || c.seq !== seq;
     try {
-      await api.post('/api/cast/play', { device: this.cast.dev, src: m.src, type: m.type || 'live', id: m.id, ext: m.ext, title: m.title, resume });
-      this.cast.paused = false;
+      // The key tells this cast from whatever is on the TV later. A control pressed before it is here waits for it.
+      c.answer = api.post('/api/cast/play', { device: c.dev, src: m.src, type: m.type || 'live', id: m.id, series: m.seriesId, ext: m.ext, title: m.title, resume }).then((a) => a.cast);
+      const key = await c.answer;
+      if (stale()) return;
+      c.sending = 0;
+      c.key = key;
+      c.paused = false;
       this.drawCast();
-      this.watchCast();
+      this.watchCast(c.yielded ? 0 : 5000); // the phone was seen meanwhile: ask at once whose cast the TV has
     } catch (e) {
-      const name = this.cast.name;
+      // The phone was seen on that TV while this was on its way: nothing is to start here, by Stop casting neither.
+      // A newer send takes over `sending`: what is seen then is about that one, and this failure says nothing.
+      const phones = this.cast === c && c.sending === seq && c.yielded;
+      if (!phones && stale()) return;
+      toast('Could not cast to ' + c.name + ': ' + e.message, 'error');
+      if (phones) { this.releaseCast(); this.notice(phones); return; }
       this.cast = null;
       this.drawCast();
-      toast('Could not cast to ' + name + ': ' + e.message, 'error');
       this.play({ ...m, resume: this.lastLocalPos || m.resume || 0 });
     }
   }
 
-  async castControl(action) {
-    if (!this.cast) return;
-    try { await api.post('/api/cast/control', { device: this.cast.dev, action }); } catch (e) { if (action !== 'stop') toast(e.message, 'error'); }
+  // `c` is the cast meant: the player may have dropped it, or sent something newer on it, by the time this goes out.
+  async castControl(action, c = this.cast) {
+    if (!c) return;
+    const seq = c.seq;
+    const key = await c.answer.catch(() => null);
+    if (!key) return; // the cast was never made: nothing of ours to act on
+    try {
+      const { stale } = await api.post('/api/cast/control', { device: c.dev, action, cast: key });
+      // Something newer is on the TV (the phone's): it was sent nothing, and it is not ours to control any more.
+      // Unless the newer thing is this player's own: then there is nothing to let go of.
+      if (stale && this.cast === c && c.seq === seq) {
+        this.releaseCast();
+        this.notice(c.name + ' is playing something else now.');
+      }
+    } catch (e) { if (action !== 'stop') toast(e.message, 'error'); }
   }
 
   // Asks every few seconds what the TV is doing, so that the buttons match it and your place in a film is kept.
-  watchCast() {
+  watchCast(first = 5000) {
     clearTimeout(this.castTimer);
     const c = this.cast, seq = c && c.seq;
     if (!c) return;
@@ -513,13 +577,28 @@ export class Player {
       try { s = await api.get('/api/cast/status?device=' + c.dev); } catch { /* ask again */ }
       if (this.cast !== c || c.seq !== seq) return;
       if (s) this.castStatus(s);
-      if (!c.ended) this.castTimer = setTimeout(ask, 5000);
+      if (this.cast === c && !c.ended) this.castTimer = setTimeout(ask, 5000);
     };
-    this.castTimer = setTimeout(ask, 5000);
+    this.castTimer = setTimeout(ask, first);
+  }
+
+  // Leaves cast mode for a TV that is no longer ours: it is told nothing, and nothing starts here.
+  releaseCast() {
+    clearTimeout(this.castTimer);
+    this.cast = null;
+    this.drawCast();
+    this.stop();
   }
 
   castStatus(s) {
     const c = this.cast, m = this.media;
+    // Something else is on the TV now, or nothing: the place it reports is not of what was sent from here.
+    if (s.state === 'none' || s.cast !== c.key) {
+      this.releaseCast();
+      this.notice(s.cast ? c.yielded || c.name + ' is playing something else now.' : 'Casting to ' + c.name + ' has stopped.');
+      return;
+    }
+    c.yielded = ''; // the TV has what was sent from here
     if (m && m.kind !== 'live' && s.position > 0) {
       c.position = this.lastLocalPos = s.position;
       c.duration = s.duration;
@@ -537,8 +616,10 @@ export class Player {
     this.castBanner.hidden = !c;
     this.el.classList.toggle('casting', !!c);
     if (!c) return;
+    // The panel covers the controls, and so the cast menu: the way to the phone remote is repeated here.
     const box = (title, sub, ...buttons) => clear(this.castBanner).append(h('div.p-cast-box', icon('cast', 30),
-      h('div.p-cast-t', title), h('div.p-cast-sub', sub), h('div.p-msg-actions', ...buttons)));
+      h('div.p-cast-t', title), h('div.p-cast-sub', sub), h('div.p-msg-actions', ...buttons),
+      h('button.link.p-cast-remote', { type: 'button', onclick: () => remoteDialog() }, 'Use your phone as a remote…')));
     if (c.ended) { // the TV stopped by itself
       const live = !this.media || this.media.kind === 'live';
       const finished = !live && c.duration > 0 && c.position >= c.duration - 30;
@@ -555,9 +636,15 @@ export class Player {
   }
 
   async stopCast() {
+    const c = this.cast;
+    if (!c) return;
     clearTimeout(this.castTimer);
+    const seq = ++c.seq; // an answer still on its way is about the cast being stopped
     const sent = this.castControl('stop');
-    if (!(this.cast && this.cast.ended)) await sent; // a TV that has stopped may be off and slow to answer
+    // A TV that has stopped may be off and slow to answer. That it is someone else's by now is said at once.
+    await (c.ended ? Promise.race([sent, new Promise((r) => setTimeout(r, 1000))]) : sent);
+    // Let go of while waiting, or something else was picked and sent meanwhile: nothing is to start here.
+    if (this.cast !== c || c.seq !== seq) return;
     this.cast = null;
     this.drawCast();
     const m = this.media;

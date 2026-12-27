@@ -88,6 +88,8 @@ const j = async (p, o = {}) => { const r = await fetch(B + p, { ...o, headers: {
   a = await j('/api/state');
   ok(a.d.fav.x.live[0] === '1', 'state saved and read back');
 
+  ok((await j('/api/remote')).d.on === false, 'the phone remote is off by default');
+
   // M3U source
   a = await j('/api/sources', { method: 'POST', json: { name: 'Plain', link: 'http://127.0.0.1:9190/list.m3u' } });
   ok(a.r.ok && a.d.source.kind === 'm3u', 'm3u source added');

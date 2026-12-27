@@ -38,6 +38,9 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++
   log = await (await fetch('http://127.0.0.1:9197/log')).json();
   const seek = log.find((l) => l.act === 'Seek');
   ok(seek && seek.target === '00:01:15', 'resume position sent to TV as ' + (seek && seek.target));
+  const film = log.filter((l) => l.act === 'SetAVTransportURI').at(-1); // the mock's log goes back to the first cast
+  ok(film && /protocolInfo="http-get:\*:video\/mp4:DLNA\.ORG_OP=01;/.test(film.didl) && !seek.refused, 'a film is described as one the TV can skip through, so the TV takes the jump');
+  ok(/protocolInfo="http-get:\*:video\/mpeg:\*"/.test(set.didl), 'a live channel is described as before');
   const p2 = log.find((l) => l.act === 'Play');
   ok(p2 && p2.get && (p2.get.status === 206 || p2.get.status === 200) && p2.get.bytes > 1000, 'TV got movie bytes with Range: ' + JSON.stringify(p2.get));
 
@@ -201,5 +204,119 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++
   const stops = text.split('\n').filter((l) => l.includes('the TV says it stopped'));
   ok(stops.length === 1 && stops[0].includes('"Watched film"') && stops[0].includes('at 0:12:09'), 'cast log records once that the TV stopped, and where: ' + stops.join(' | '));
   ok(text && !/9190|\/live\/|username|password|u\/p/.test(text), 'cast log holds no provider address or login');
+
+  // 11. the server knows what is on each TV
+  const casts = async () => (await j('/api/cast/now')).d.casts;
+  const put = (extra) => j('/api/cast/play', { method: 'POST', json: { device: dev.id, src, type: 'live', id: 100, title: 'Channel 1 News', ...extra } });
+  a = await put();
+  const first = a.d.cast;
+  ok(first && a.d.url.includes(first), 'play answers with the cast key');
+  ok((await status()).cast === first, 'status names the cast that is on the TV');
+  let on = await casts();
+  ok(on.length === 1 && on[0].key === first && on[0].device === dev.id && on[0].src === src && on[0].type === 'live' && on[0].id === '100' && on[0].title === 'Channel 1 News' && on[0].phone === false && on[0].recent === null, 'cast/now describes it: ' + JSON.stringify(on));
+  a = await put({ id: 101, title: 'Channel 2 Sport' });
+  ok(a.d.cast !== first && (await status()).cast === a.d.cast, 'a new cast to the same TV has a new key');
+  a = await put({ title: 'Fail me' });
+  ok(!a.r.ok && (await casts()).length === 0, 'a cast the TV refuses is forgotten');
+  await put(); await j('/api/cast/control', { method: 'POST', json: { device: dev.id, action: 'stop' } });
+  ok((await casts()).length === 0, 'stopped: nothing is being cast');
+  await put(); await tvSays('PLAYING'); await status(); await tvSays('STOPPED'); await status(); await status();
+  ok((await casts()).length === 0, 'a cast the TV has ended is not listed');
+
+  // 12. a page that says which cast it means cannot touch a newer one on the same TV
+  const control = async (action, cast) => (await j('/api/cast/control', { method: 'POST', json: { device: dev.id, action, cast } })).d;
+  const sent = async () => (await (await fetch('http://127.0.0.1:9197/log')).json()).map((l) => l.act);
+  const onTv = async () => (await casts()).map((c) => c.key).join();
+  const older = (await put()).d.cast;
+  const newer = (await put({ id: 101, title: 'Channel 2 Sport' })).d.cast;
+  let seen = (await sent()).length;
+  const answers = [await control('pause', older), await control('resume', older), await control('stop', older)];
+  ok(answers.every((d) => d.ok && d.stale === true), 'control of a cast that has been replaced answers stale: ' + JSON.stringify(answers));
+  ok((await sent()).length === seen && (await onTv()) === newer, 'and the TV is sent nothing, and the newer cast carries on');
+  let answer = await control('pause', newer);
+  ok(answer.ok && !answer.stale && (await sent()).slice(seen).join() === 'Pause', 'control of the current cast works');
+  answer = await control('stop', newer);
+  ok(answer.ok && !answer.stale && (await onTv()) === '', 'stop of the current cast ends it');
+  seen = (await sent()).length;
+  answer = await control('stop', older);
+  ok(answer.ok && !answer.stale && (await sent()).slice(seen).join() === 'Stop', 'with nothing of ours on the TV, a key changes nothing');
+  await put(); seen = (await sent()).length;
+  answer = await control('stop');
+  ok(answer.ok && !answer.stale && (await onTv()) === '' && (await sent()).slice(seen).join() === 'Stop', 'without a key, stop works as before');
+
+  // No new cast can slip in between the look at what is on the TV and what follows from it.
+  const tvSlow = (act) => fetch(`http://127.0.0.1:9197/tv?slow=${act}`);
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const held = (await put()).d.cast;
+  seen = (await sent()).length;
+  await tvSlow('Stop');
+  const stopping = control('stop', held);
+  await wait(300);
+  const next = (await put({ id: 101, title: 'Channel 2 Sport' })).d.cast;
+  await stopping;
+  let got = (await sent()).slice(seen).join();
+  ok((await onTv()) === next && got === 'Stop,Stop,SetAVTransportURI,Play', 'a stop on its way does not reach a cast made after it: ' + got);
+  await tvSlow('Stop');
+  const sending = put();
+  await wait(300);
+  answer = await control('stop', next);
+  const made = (await sending).d.cast;
+  ok(answer.stale === true && (await onTv()) === made, 'a stop that arrives while a new cast is being sent waits for it, and is stale: ' + JSON.stringify(answer));
+
+  // 13. the page goes away (a reload) while the TV is still answering: the command is carried out all the same
+  const leave = async (p, json) => {
+    const gone = new AbortController();
+    const asked = fetch(B + p, { method: 'POST', headers: { 'x-token': T, 'content-type': 'application/json' }, body: JSON.stringify(json), signal: gone.signal }).catch(() => {});
+    await wait(600);
+    gone.abort();
+    await asked;
+  };
+  await control('stop');
+  seen = (await sent()).length;
+  await tvSlow('SetAVTransportURI');
+  await leave('/api/cast/play', { device: dev.id, src, type: 'live', id: 100, title: 'Channel 1 News' });
+  await wait(300);
+  const waiting = control('pause'); // still has to wait for its turn
+  await wait(2000);
+  await waiting;
+  got = (await sent()).slice(seen).join();
+  ok(got === 'Stop,SetAVTransportURI,Play,Pause' && (await onTv()) !== '', 'the page leaves while a cast is being sent: the TV is still told to play, and other commands wait: ' + got);
+  await tvSlow('Stop');
+  await leave('/api/cast/control', { device: dev.id, action: 'stop' });
+  await wait(2000);
+  ok((await onTv()) === '', 'the page leaves during Stop: the cast is ended');
+
+  // 14. carrying on from a saved place on a TV that takes its time
+  const knob = (set) => fetch('http://127.0.0.1:9197/tv?' + set);
+  const seeks = async () => (await (await fetch('http://127.0.0.1:9197/log')).json()).filter((l) => l.act === 'Seek');
+  await tvSays('PLAYING');
+  await knob('load=3000&follow=1'); // loading for longer than a fixed wait would allow
+  seen = (await seeks()).length;
+  await castWatched('Slow film', { resume: 600 });
+  await wait(6000);
+  let asked = (await seeks()).slice(seen);
+  ok(asked.length > 0 && !asked.at(-1).refused && asked.at(-1).target === '00:10:00' && (await status()).position === 600, 'a TV still loading is told to jump once it plays: ' + JSON.stringify(asked));
+  await knob('load=&follow='); // it says yes to a jump and stays at the start
+  await tvSays('PLAYING', '0:01:00');
+  seen = (await seeks()).length;
+  await castWatched('Stubborn film', { resume: 600 });
+  await wait(11500);
+  asked = (await seeks()).slice(seen);
+  s1 = await status();
+  ok(asked.length > 1 && s1.position === 600, `a TV that has not got there is asked again, and the saved place is kept (${asked.length} asks, place ${s1.position})`);
+  await tvSays('PLAYING', '0:10:05');
+  s1 = await status();
+  await tvSays('PLAYING', '0:01:00');
+  s2 = await status();
+  ok(s1.position === 605 && s2.position === 60, `once it has been there, places are kept as usual, earlier ones too (${s1.position}, ${s2.position})`);
+  await tvSays('PLAYING'); // it never says where it is
+  seen = (await seeks()).length;
+  await castWatched('Silent film', { resume: 600 });
+  await wait(11500);
+  asked = (await seeks()).slice(seen);
+  ok(asked.length === 1, `a TV that gives no place is not sent back again and again (${asked.length} asks)`);
+  await control('stop');
+  text = require('fs').readFileSync(require('path').join(process.env.DATA_DIR, 'cast.log'), 'utf8');
+  ok(/"Slow film"  cast started, to carry on from 0:10:00/.test(text) && /"Slow film"  jumped to 0:10:00/.test(text), 'cast log says where a cast was to carry on from, and that the TV got there');
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED'); process.exit(fails ? 1 : 0);
 })().catch((e) => { console.error('CRASH', e); process.exit(2); });

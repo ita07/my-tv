@@ -4,6 +4,7 @@ import * as api from './api.js';
 import * as epg from './epg.js';
 import { S, loadAll, prefs, setPref, setUnlocked, lockedCount, emit } from './state.js';
 import { askPin } from './common.js';
+import { remoteSection } from './tvremote.js';
 
 // ---- add playlist
 export function addSourceDialog(onDone, first = false) {
@@ -129,6 +130,8 @@ export async function mount(root, ctx) {
         S.pinSet && S.unlocked ? h('button', { type: 'button', onclick: () => { setUnlocked(false); toast('Locked categories are hidden again'); render(); } }, icon('lock', 16), h('span', 'Lock now')) : null,
         S.pinSet && !S.unlocked && lockedCount() ? h('button', { type: 'button', onclick: async () => { if (await askPin('Unlock locked categories')) render(); } }, icon('unlock', 16), h('span', 'Unlock')) : null,
         S.pinSet ? h('button.danger', { type: 'button', onclick: () => pinDialog('remove', render) }, 'Remove PIN') : null)));
+
+    box.append(remoteSection());
 
     // Playback
     const sel = (key, opts) => h('select', { 'aria-label': key, onchange: (e) => setPref(key, e.target.value) }, opts.map(([v, l]) => h('option', { value: v, selected: prefs()[key] === v }, l)));
